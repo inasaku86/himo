@@ -4,6 +4,39 @@
 
 You record shared contracts in a single sorted `links` file. After an edit, `himo check` prints a deterministic checklist of every related location that still needs review.
 
+## Install
+
+Prebuilt binaries are published on [GitHub Releases](https://github.com/inasaku86/himo/releases). After the first `v*` tag is pushed, install with:
+
+```bash
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/inasaku86/himo/releases/latest/download/himo-installer.sh | sh
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/inasaku86/himo/releases/latest/download/himo-installer.ps1 | iex"
+```
+
+From source:
+
+```bash
+cargo install --git https://github.com/inasaku86/himo
+```
+
+The installer scripts place `himo` in `$CARGO_HOME/bin` (typically `~/.cargo/bin`).
+
+## Release
+
+Bump `version` in `Cargo.toml` if needed, merge to `main`, then push a matching tag:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+That tag triggers `.github/workflows/release.yml`, which builds the platform archives and publishes them, plus the shell and PowerShell installers, to the GitHub Release.
+
+Homebrew is not enabled for the first release. Once `inasaku86/homebrew-tap` exists, add `"homebrew"` to `installers` in `dist-workspace.toml`, set `tap = "inasaku86/homebrew-tap"`, store a `HOMEBREW_TAP_TOKEN` secret with write access to that tap, and rerun `dist generate`.
+
 ## `links` format
 
 One record per line, four columns, lexicographically sorted:
