@@ -188,24 +188,3 @@ Tree-sitter の WASM グラマーは以下の順で遅延ロードされます�
 ## オンボーディングスキル
 
 [`skills/himo-onboarding/SKILL.md`](skills/himo-onboarding/SKILL.md) を既存リポジトリに配置すると、仕様書とコードを走査して関連箇所の初期タグ候補を提案し、`himo link` で `links` をブートストラップできます。
-
-## リリース
-
-必要に応じて `Cargo.toml` の `version` を更新して `main` にマージし、対応するタグをプッシュします。
-
-```bash
-git tag v0.2.0
-git push origin v0.2.0
-```
-
-タグをプッシュすると `.github/workflows/release.yml` が起動し、各プラットフォーム向けアーカイブとシェル / PowerShell 用インストーラをビルドして GitHub Release に公開します。
-
-Homebrew はまだ有効化していません。`inasaku86/homebrew-tap` を作成したら、`dist-workspace.toml` の `installers` に `"homebrew"` を追加して `tap = "inasaku86/homebrew-tap"` を設定し、同 tap への書き込み権限を持つ `HOMEBREW_TAP_TOKEN` シークレットを登録したうえで `dist generate` を再実行してください。
-
-## 開発
-
-```bash
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-HIMO_GRAMMAR_DIR=tests/grammars HIMO_OFFLINE=1 cargo test
-```

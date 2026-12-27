@@ -188,24 +188,3 @@ Auto-downloaded grammars: Markdown, TypeScript/TSX/JS, Go, Rust, Python, SQL, YA
 ## Onboarding skill
 
 Drop [`skills/himo-onboarding/SKILL.md`](skills/himo-onboarding/SKILL.md) into an existing repository. The skill scans specs and code, proposes initial tags for related locations, and bootstraps `links` with `himo link`.
-
-## Release
-
-Bump `version` in `Cargo.toml` if needed, merge to `main`, then push a matching tag:
-
-```bash
-git tag v0.2.0
-git push origin v0.2.0
-```
-
-That tag triggers `.github/workflows/release.yml`, which builds the platform archives and publishes them, plus the shell and PowerShell installers, to the GitHub Release.
-
-Homebrew is not enabled yet. Once `inasaku86/homebrew-tap` exists, add `"homebrew"` to `installers` in `dist-workspace.toml`, set `tap = "inasaku86/homebrew-tap"`, store a `HOMEBREW_TAP_TOKEN` secret with write access to that tap, and rerun `dist generate`.
-
-## Development
-
-```bash
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-HIMO_GRAMMAR_DIR=tests/grammars HIMO_OFFLINE=1 cargo test
-```
