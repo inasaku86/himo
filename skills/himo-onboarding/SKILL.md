@@ -9,7 +9,7 @@ Use this skill when a repository should adopt `himo` for the first time. The goa
 
 ## Preconditions
 
-- `himo` is on `PATH` (`himo --help` works).
+- `himo` is on `PATH` (`himo --help` works). If it is not, install with `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/inasaku86/himo/releases/latest/download/himo-installer.sh | sh`.
 - The working tree is a Git repository.
 - Grammars can load (`HIMO_GRAMMAR_DIR` or `~/.cache/himo/grammars`). If a grammar is missing, `himo link --lines <N>` still works.
 
