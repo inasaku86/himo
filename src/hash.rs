@@ -1,9 +1,13 @@
 use sha2::{Digest, Sha256};
 
+/// Convert CRLF/CR to LF.
+pub fn unify_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// Normalize source text: CRLF/CR -> LF, trailing spaces trimmed on every line.
 pub fn normalize(text: &str) -> String {
-    let unified = text.replace("\r\n", "\n").replace('\r', "\n");
-    unified
+    unify_newlines(text)
         .split('\n')
         .map(|line| line.trim_end_matches(' '))
         .collect::<Vec<_>>()
@@ -12,9 +16,7 @@ pub fn normalize(text: &str) -> String {
 
 /// First 8 lowercase hex chars of SHA-256 over normalized text.
 pub fn hash_text(text: &str) -> String {
-    let normalized = normalize(text);
-    let digest = Sha256::digest(normalized.as_bytes());
-    hex::encode(digest)[..8].to_string()
+    hash_normalized(&normalize(text))
 }
 
 pub fn hash_normalized(normalized: &str) -> String {

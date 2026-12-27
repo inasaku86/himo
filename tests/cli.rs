@@ -67,11 +67,77 @@ fn commit_all(repo: &Path, msg: &str) {
     git(repo, &["commit", "-m", msg]);
 }
 
+fn read_links(repo: &Path) -> String {
+    fs::read_to_string(repo.join("links")).unwrap()
+}
+
+fn link_kind(repo: &Path, tag: &str, target: &str, kind: &str) {
+    run_ok(repo, &["link", tag, target, "--kind", kind]);
+}
+
+fn assert_check_clean(out: &str) {
+    assert!(
+        out.trim().is_empty(),
+        "expected no checklist (0 false positives), got:\n{out}"
+    );
+}
+
 const BILLING: &str = "\
 # Billing
 
 ## Status
 - active
+- inactive
+
+## Retry
+- retry once
+- retry twice
+";
+
+const BILLING_PENDING: &str = "\
+# Billing
+
+## Status
+- active
+- inactive
+- pending
+
+## Retry
+- retry once
+- retry twice
+";
+
+const BILLING_EXTRA: &str = "\
+# Billing
+
+## Status
+- active
+- inactive
+
+## Retry
+- retry once
+- retry twice
+
+## Extra
+- unrelated
+";
+
+const BILLING_INACTIVE_UPDATED: &str = "\
+# Billing
+
+## Status
+- active
+- inactive-updated
+
+## Retry
+- retry once
+- retry twice
+";
+
+const BILLING_WITHOUT_ACTIVE: &str = "\
+# Billing
+
+## Status
 - inactive
 
 ## Retry
@@ -86,10 +152,48 @@ const SCREEN: &str = "\
 - inactive
 ";
 
+const SCREEN_PENDING: &str = "\
+# Screen
+
+- active
+- inactive
+- pending
+";
+
 const USER_TS: &str = "\
 export enum Status {
   Active = \"active\",
   Inactive = \"inactive\",
+}
+";
+
+const MAIN_TF: &str = "\
+terraform {
+  required_version = \">= 1.5.0\"
+}
+
+resource \"aws_s3_bucket\" \"logs\" {
+  bucket = \"app-logs\"
+}
+
+variable \"region\" {
+  type    = string
+  default = \"us-east-1\"
+}
+";
+
+const MAIN_TF_V2: &str = "\
+terraform {
+  required_version = \">= 1.5.0\"
+}
+
+resource \"aws_s3_bucket\" \"logs\" {
+  bucket = \"app-logs-v2\"
+}
+
+variable \"region\" {
+  type    = string
+  default = \"us-east-1\"
 }
 ";
 
@@ -98,11 +202,8 @@ fn wasm_markdown_parses_list_nodes() {
     let repo = init_repo();
     write(repo.path(), "docs/billing.md", BILLING);
     commit_all(repo.path(), "init");
-    run_ok(
-        repo.path(),
-        &["link", "user.status", "docs/billing.md:5", "--kind", "list"],
-    );
-    let links = fs::read_to_string(repo.path().join("links")).unwrap();
+    link_kind(repo.path(), "user.status", "docs/billing.md:5", "list");
+    let links = read_links(repo.path());
     assert!(links.contains("user.status"));
     assert!(links.contains("docs/billing.md"));
     assert!(links.contains("  list  "));
@@ -115,32 +216,11 @@ fn append_inside_tracked_list_is_changed() {
     write(repo.path(), "docs/screen.md", SCREEN);
     commit_all(repo.path(), "init");
 
-    run_ok(
-        repo.path(),
-        &["link", "user.status", "docs/billing.md:5", "--kind", "list"],
-    );
-    run_ok(
-        repo.path(),
-        &["link", "user.status", "docs/screen.md:3", "--kind", "list"],
-    );
+    link_kind(repo.path(), "user.status", "docs/billing.md:5", "list");
+    link_kind(repo.path(), "user.status", "docs/screen.md:3", "list");
     commit_all(repo.path(), "link");
 
-    write(
-        repo.path(),
-        "docs/billing.md",
-        "\
-# Billing
-
-## Status
-- active
-- inactive
-- pending
-
-## Retry
-- retry once
-- retry twice
-",
-    );
+    write(repo.path(), "docs/billing.md", BILLING_PENDING);
 
     let out = run_ok(repo.path(), &["check"]);
     assert!(out.contains("[user.status]"), "{out}");
@@ -155,36 +235,13 @@ fn sibling_outside_tracked_node_is_unmodified() {
     let repo = init_repo();
     write(repo.path(), "docs/billing.md", BILLING);
     commit_all(repo.path(), "init");
-    run_ok(
-        repo.path(),
-        &["link", "user.status", "docs/billing.md:5", "--kind", "list"],
-    );
+    link_kind(repo.path(), "user.status", "docs/billing.md:5", "list");
     commit_all(repo.path(), "link");
 
-    write(
-        repo.path(),
-        "docs/billing.md",
-        "\
-# Billing
-
-## Status
-- active
-- inactive
-
-## Retry
-- retry once
-- retry twice
-
-## Extra
-- unrelated
-",
-    );
+    write(repo.path(), "docs/billing.md", BILLING_EXTRA);
 
     let out = run_ok(repo.path(), &["check"]);
-    assert!(
-        out.trim().is_empty(),
-        "expected no checklist (0 false positives), got:\n{out}"
-    );
+    assert_check_clean(&out);
 }
 
 #[test]
@@ -192,43 +249,21 @@ fn different_tags_on_sibling_list_items() {
     let repo = init_repo();
     write(repo.path(), "docs/billing.md", BILLING);
     commit_all(repo.path(), "init");
-    run_ok(
+    link_kind(
         repo.path(),
-        &[
-            "link",
-            "user.status.active",
-            "docs/billing.md:4",
-            "--kind",
-            "list_item",
-        ],
+        "user.status.active",
+        "docs/billing.md:4",
+        "list_item",
     );
-    run_ok(
+    link_kind(
         repo.path(),
-        &[
-            "link",
-            "user.status.inactive",
-            "docs/billing.md:5",
-            "--kind",
-            "list_item",
-        ],
+        "user.status.inactive",
+        "docs/billing.md:5",
+        "list_item",
     );
     commit_all(repo.path(), "link");
 
-    write(
-        repo.path(),
-        "docs/billing.md",
-        "\
-# Billing
-
-## Status
-- active
-- inactive-updated
-
-## Retry
-- retry once
-- retry twice
-",
-    );
+    write(repo.path(), "docs/billing.md", BILLING_INACTIVE_UPDATED);
 
     let out = run_ok(repo.path(), &["check"]);
     assert!(out.contains("[user.status.inactive]"), "{out}");
@@ -243,37 +278,17 @@ fn check_base_all_and_peer_ranges() {
     write(repo.path(), "src/domain/user.ts", USER_TS);
     commit_all(repo.path(), "init");
 
-    run_ok(
+    link_kind(repo.path(), "user.status", "docs/billing.md:5", "list");
+    link_kind(repo.path(), "user.status", "docs/screen.md:3", "list");
+    link_kind(
         repo.path(),
-        &["link", "user.status", "docs/billing.md:5", "--kind", "list"],
-    );
-    run_ok(
-        repo.path(),
-        &["link", "user.status", "docs/screen.md:3", "--kind", "list"],
-    );
-    run_ok(
-        repo.path(),
-        &[
-            "link",
-            "user.status",
-            "src/domain/user.ts:1",
-            "--kind",
-            "enum_declaration",
-        ],
+        "user.status",
+        "src/domain/user.ts:1",
+        "enum_declaration",
     );
     commit_all(repo.path(), "link");
 
-    write(
-        repo.path(),
-        "docs/screen.md",
-        "\
-# Screen
-
-- active
-- inactive
-- pending
-",
-    );
+    write(repo.path(), "docs/screen.md", SCREEN_PENDING);
 
     let default_out = run_ok(repo.path(), &["check"]);
     assert!(default_out.contains("[user.status]"), "{default_out}");
@@ -311,39 +326,18 @@ fn update_rewrites_hash_after_edit() {
     write(repo.path(), "docs/billing.md", BILLING);
     write(repo.path(), "docs/screen.md", SCREEN);
     commit_all(repo.path(), "init");
-    run_ok(
-        repo.path(),
-        &["link", "user.status", "docs/billing.md:5", "--kind", "list"],
-    );
-    run_ok(
-        repo.path(),
-        &["link", "user.status", "docs/screen.md:3", "--kind", "list"],
-    );
+    link_kind(repo.path(), "user.status", "docs/billing.md:5", "list");
+    link_kind(repo.path(), "user.status", "docs/screen.md:3", "list");
     commit_all(repo.path(), "link");
 
-    let before = fs::read_to_string(repo.path().join("links")).unwrap();
-    write(
-        repo.path(),
-        "docs/billing.md",
-        "\
-# Billing
-
-## Status
-- active
-- inactive
-- pending
-
-## Retry
-- retry once
-- retry twice
-",
-    );
+    let before = read_links(repo.path());
+    write(repo.path(), "docs/billing.md", BILLING_PENDING);
     let check_before = run_ok(repo.path(), &["check"]);
     assert!(check_before.contains("  changed"), "{check_before}");
 
     let update_out = run_ok(repo.path(), &["update"]);
     assert!(update_out.contains("updated"), "{update_out}");
-    let after = fs::read_to_string(repo.path().join("links")).unwrap();
+    let after = read_links(repo.path());
     assert_ne!(before, after);
 
     let check_after = run_ok(repo.path(), &["check"]);
@@ -358,33 +352,16 @@ fn update_deleted_node_leaves_links_and_reports() {
     let repo = init_repo();
     write(repo.path(), "docs/billing.md", BILLING);
     commit_all(repo.path(), "init");
-    run_ok(
+    link_kind(
         repo.path(),
-        &[
-            "link",
-            "user.status.active",
-            "docs/billing.md:4",
-            "--kind",
-            "list_item",
-        ],
+        "user.status.active",
+        "docs/billing.md:4",
+        "list_item",
     );
     commit_all(repo.path(), "link");
-    let before = fs::read_to_string(repo.path().join("links")).unwrap();
+    let before = read_links(repo.path());
 
-    write(
-        repo.path(),
-        "docs/billing.md",
-        "\
-# Billing
-
-## Status
-- inactive
-
-## Retry
-- retry once
-- retry twice
-",
-    );
+    write(repo.path(), "docs/billing.md", BILLING_WITHOUT_ACTIVE);
 
     let output = run(repo.path(), &["update"]);
     assert!(!output.status.success());
@@ -395,7 +372,7 @@ fn update_deleted_node_leaves_links_and_reports() {
             || stderr.contains("re-link"),
         "{stderr}"
     );
-    let after = fs::read_to_string(repo.path().join("links")).unwrap();
+    let after = read_links(repo.path());
     assert_eq!(before, after, "links must stay uncorrupted");
 }
 
@@ -404,12 +381,9 @@ fn update_moved_file_reports_manual_relink() {
     let repo = init_repo();
     write(repo.path(), "docs/billing.md", BILLING);
     commit_all(repo.path(), "init");
-    run_ok(
-        repo.path(),
-        &["link", "user.status", "docs/billing.md:5", "--kind", "list"],
-    );
+    link_kind(repo.path(), "user.status", "docs/billing.md:5", "list");
     commit_all(repo.path(), "link");
-    let before = fs::read_to_string(repo.path().join("links")).unwrap();
+    let before = read_links(repo.path());
 
     fs::rename(
         repo.path().join("docs/billing.md"),
@@ -424,7 +398,7 @@ fn update_moved_file_reports_manual_relink() {
         stderr.contains("manual re-link") || stderr.contains("deleted"),
         "{stderr}"
     );
-    let after = fs::read_to_string(repo.path().join("links")).unwrap();
+    let after = read_links(repo.path());
     assert_eq!(before, after);
 }
 
@@ -449,11 +423,8 @@ fn lines_fallback_for_unsupported_extension() {
             "2",
         ],
     );
-    run_ok(
-        repo.path(),
-        &["link", "notes.block", "docs/screen.md:3", "--kind", "list"],
-    );
-    let links = fs::read_to_string(repo.path().join("links")).unwrap();
+    link_kind(repo.path(), "notes.block", "docs/screen.md:3", "list");
+    let links = read_links(repo.path());
     assert!(links.contains("lines:2"), "{links}");
     commit_all(repo.path(), "link");
 
@@ -478,48 +449,20 @@ fn links_file_is_sorted() {
     write(repo.path(), "docs/billing.md", BILLING);
     write(repo.path(), "src/domain/user.ts", USER_TS);
     commit_all(repo.path(), "init");
-    run_ok(
+    link_kind(
         repo.path(),
-        &[
-            "link",
-            "user.status",
-            "src/domain/user.ts:1",
-            "--kind",
-            "enum_declaration",
-        ],
+        "user.status",
+        "src/domain/user.ts:1",
+        "enum_declaration",
     );
-    run_ok(
-        repo.path(),
-        &[
-            "link",
-            "billing.retry",
-            "docs/billing.md:9",
-            "--kind",
-            "list",
-        ],
-    );
-    let links = fs::read_to_string(repo.path().join("links")).unwrap();
+    link_kind(repo.path(), "billing.retry", "docs/billing.md:9", "list");
+    let links = read_links(repo.path());
     let lines: Vec<_> = links.lines().collect();
     let mut sorted = lines.clone();
     sorted.sort();
     assert_eq!(lines, sorted);
     assert!(lines[0].starts_with("billing.retry"));
 }
-
-const MAIN_TF: &str = "\
-terraform {
-  required_version = \">= 1.5.0\"
-}
-
-resource \"aws_s3_bucket\" \"logs\" {
-  bucket = \"app-logs\"
-}
-
-variable \"region\" {
-  type    = string
-  default = \"us-east-1\"
-}
-";
 
 #[test]
 fn wasm_terraform_link_check_and_update() {
@@ -528,43 +471,14 @@ fn wasm_terraform_link_check_and_update() {
     write(repo.path(), "docs/billing.md", BILLING);
     commit_all(repo.path(), "init");
 
-    run_ok(
-        repo.path(),
-        &["link", "storage.logs", "infra/main.tf:5", "--kind", "block"],
-    );
-    run_ok(
-        repo.path(),
-        &[
-            "link",
-            "storage.logs",
-            "docs/billing.md:5",
-            "--kind",
-            "list",
-        ],
-    );
-    let links = fs::read_to_string(repo.path().join("links")).unwrap();
+    link_kind(repo.path(), "storage.logs", "infra/main.tf:5", "block");
+    link_kind(repo.path(), "storage.logs", "docs/billing.md:5", "list");
+    let links = read_links(repo.path());
     assert!(links.contains("infra/main.tf"), "{links}");
     assert!(links.contains("  block  "), "{links}");
     commit_all(repo.path(), "link");
 
-    write(
-        repo.path(),
-        "infra/main.tf",
-        "\
-terraform {
-  required_version = \">= 1.5.0\"
-}
-
-resource \"aws_s3_bucket\" \"logs\" {
-  bucket = \"app-logs-v2\"
-}
-
-variable \"region\" {
-  type    = string
-  default = \"us-east-1\"
-}
-",
-    );
+    write(repo.path(), "infra/main.tf", MAIN_TF_V2);
 
     let check_before = run_ok(repo.path(), &["check"]);
     assert!(check_before.contains("[storage.logs]"), "{check_before}");
@@ -572,10 +486,10 @@ variable \"region\" {
     assert!(check_before.contains("  changed"), "{check_before}");
     assert!(check_before.contains("docs/billing.md:"), "{check_before}");
 
-    let before = fs::read_to_string(repo.path().join("links")).unwrap();
+    let before = read_links(repo.path());
     let update_out = run_ok(repo.path(), &["update"]);
     assert!(update_out.contains("updated"), "{update_out}");
-    let after = fs::read_to_string(repo.path().join("links")).unwrap();
+    let after = read_links(repo.path());
     assert_ne!(before, after);
     assert!(after.contains("  block  "), "{after}");
 
@@ -591,16 +505,12 @@ fn wasm_typescript_enum_kind_is_raw_node_type() {
     let repo = init_repo();
     write(repo.path(), "src/domain/user.ts", USER_TS);
     commit_all(repo.path(), "init");
-    run_ok(
+    link_kind(
         repo.path(),
-        &[
-            "link",
-            "user.status",
-            "src/domain/user.ts:1",
-            "--kind",
-            "enum_declaration",
-        ],
+        "user.status",
+        "src/domain/user.ts:1",
+        "enum_declaration",
     );
-    let links = fs::read_to_string(repo.path().join("links")).unwrap();
+    let links = read_links(repo.path());
     assert!(links.contains("enum_declaration"), "{links}");
 }

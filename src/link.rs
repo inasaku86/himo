@@ -2,7 +2,9 @@ use crate::fallback;
 use crate::git::{self, repo_root};
 use crate::grammar::language_for_path;
 use crate::links::{self, LinkRecord};
-use crate::parse::{enclosing_hits, find_kind_hash, format_range, ParseSession};
+use crate::parse::{
+    enclosing_hits, find_kind_hash, format_range, NodeHit, ParseSession, ParsedFile,
+};
 use anyhow::{anyhow, bail, Context, Result};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -36,9 +38,10 @@ pub fn run(tag: &str, target: &str, kind: Option<&str>, lines: Option<usize>) ->
         println!("already linked: {}", record.line());
         return Ok(());
     }
-    records.push(record.clone());
+    let linked = record.line();
+    records.push(record);
     links::write_links(&path, &records)?;
-    println!("linked {}", record.line());
+    println!("linked {linked}");
     Ok(())
 }
 
@@ -98,8 +101,7 @@ fn link_ast_or_fallback(
     kind: Option<&str>,
 ) -> Result<LinkRecord> {
     let mut session = ParseSession::new()?;
-    let parsed = session.parse_path(file, source)?;
-    match parsed {
+    match session.parse_path(file, source)? {
         Some(parsed) => link_ast(tag, file, &parsed, line, kind),
         None => {
             if kind.is_some() {
@@ -116,7 +118,7 @@ fn link_ast_or_fallback(
 fn link_ast(
     tag: &str,
     file: &str,
-    parsed: &crate::parse::ParsedFile,
+    parsed: &ParsedFile,
     line: usize,
     kind: Option<&str>,
 ) -> Result<LinkRecord> {
@@ -131,10 +133,7 @@ fn link_ast(
             .ok_or_else(|| {
                 anyhow!(
                     "no enclosing `{kind}` node at {file}:{line}; candidates: {}",
-                    hits.iter()
-                        .map(|h| h.kind.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    join_kinds(&hits)
                 )
             })?
     } else if io::stdin().is_terminal() {
@@ -142,10 +141,7 @@ fn link_ast(
     } else {
         bail!(
             "stdin is not a TTY; pass --kind <node_kind> or --lines <N>. candidates: {}",
-            hits.iter()
-                .map(|h| format!("{}:{}", h.kind, format_range(h.start_line, h.end_line)))
-                .collect::<Vec<_>>()
-                .join(", ")
+            join_kind_ranges(&hits)
         );
     };
 
@@ -166,11 +162,39 @@ fn link_ast(
     })
 }
 
-fn pick_interactive(
-    file: &str,
-    line: usize,
-    hits: &[crate::parse::NodeHit],
-) -> Result<crate::parse::NodeHit> {
+fn join_kinds(hits: &[NodeHit]) -> String {
+    hits.iter()
+        .map(|h| h.kind.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn join_kind_ranges(hits: &[NodeHit]) -> String {
+    hits.iter()
+        .map(|h| format!("{}:{}", h.kind, format_range(h.start_line, h.end_line)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn read_tty_line(prompt: &str) -> Result<String> {
+    print!("{prompt}");
+    io::stdout().flush()?;
+    let mut buf = String::new();
+    io::stdin().read_line(&mut buf)?;
+    Ok(buf.trim().to_string())
+}
+
+fn parse_usize_or_default(trimmed: &str, default: usize, invalid: &str) -> Result<usize> {
+    if trimmed.is_empty() {
+        Ok(default)
+    } else {
+        trimmed
+            .parse::<usize>()
+            .with_context(|| format!("{invalid} `{trimmed}`"))
+    }
+}
+
+fn pick_interactive(file: &str, line: usize, hits: &[NodeHit]) -> Result<NodeHit> {
     println!("Enclosing nodes at {file}:{line}:");
     for (i, hit) in hits.iter().enumerate() {
         println!(
@@ -180,18 +204,8 @@ fn pick_interactive(
             format_range(hit.start_line, hit.end_line)
         );
     }
-    print!("Select [1]: ");
-    io::stdout().flush()?;
-    let mut buf = String::new();
-    io::stdin().read_line(&mut buf)?;
-    let trimmed = buf.trim();
-    let idx = if trimmed.is_empty() {
-        1
-    } else {
-        trimmed
-            .parse::<usize>()
-            .with_context(|| format!("invalid selection `{trimmed}`"))?
-    };
+    let trimmed = read_tty_line("Select [1]: ")?;
+    let idx = parse_usize_or_default(&trimmed, 1, "invalid selection")?;
     hits.get(idx.saturating_sub(1))
         .cloned()
         .ok_or_else(|| anyhow!("selection {idx} is out of range"))
@@ -205,18 +219,8 @@ fn pick_lines_fallback(file: &str, line: usize) -> Result<usize> {
     };
     if io::stdin().is_terminal() {
         println!("{file}: {reason}; falling back to lines:N");
-        print!("Window size N starting at line {line} [1]: ");
-        io::stdout().flush()?;
-        let mut buf = String::new();
-        io::stdin().read_line(&mut buf)?;
-        let trimmed = buf.trim();
-        if trimmed.is_empty() {
-            Ok(1)
-        } else {
-            trimmed
-                .parse::<usize>()
-                .with_context(|| format!("invalid N `{trimmed}`"))
-        }
+        let trimmed = read_tty_line(&format!("Window size N starting at line {line} [1]: "))?;
+        parse_usize_or_default(&trimmed, 1, "invalid N")
     } else {
         bail!("{file}: {reason}; pass --lines <N> to link a sliding window");
     }

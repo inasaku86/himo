@@ -5,6 +5,7 @@ use crate::links::{self, LinkRecord};
 use crate::parse::{all_named_hits, find_kind_hash, ParseSession};
 use anyhow::Result;
 use std::collections::BTreeSet;
+use std::path::Path;
 
 pub fn run() -> Result<()> {
     let repo = repo_root()?;
@@ -20,72 +21,12 @@ pub fn run() -> Result<()> {
     let mut updated = 0usize;
 
     for file in files {
-        let recs: Vec<LinkRecord> = records.iter().filter(|r| r.file == file).cloned().collect();
-        let Some(worktree) = read_worktree(&repo, &file)? else {
-            for rec in recs {
-                manual.push(format!(
-                    "{}: file deleted; re-link `{}` manually",
-                    rec.file, rec.tag
-                ));
-            }
-            continue;
-        };
-
-        let mut session = ParseSession::new()?;
-        let parsed_now = session.parse_path(&file, &worktree)?;
-        let mut changed = Vec::new();
-        for rec in &recs {
-            match locate_record(rec, &worktree, parsed_now.as_ref())? {
-                AnchorStatus::Unmodified { .. } => {}
-                AnchorStatus::Changed => changed.push(rec.clone()),
-            }
-        }
-        if changed.is_empty() {
-            continue;
-        }
-
-        let Some(head_src) = show_head(&repo, &file)? else {
-            for rec in changed {
-                manual.push(format!(
-                    "{}: no HEAD version; re-link `{}` ({}) manually",
-                    rec.file, rec.tag, rec.node_kind
-                ));
-            }
-            continue;
-        };
-
-        let hunks = parse_hunks(&diff_file(&repo, &file)?);
-        let parsed_head = session.parse_path(&file, &head_src)?;
-
-        for rec in changed {
-            match refresh_record(
-                &rec,
-                &head_src,
-                &worktree,
-                parsed_head.as_ref(),
-                parsed_now.as_ref(),
-                &hunks,
-            ) {
-                Ok(new_rec) => {
-                    if let Some(slot) = next.iter_mut().find(|r| *r == &rec) {
-                        *slot = new_rec;
-                        updated += 1;
-                    }
-                }
-                Err(msg) => manual.push(msg),
-            }
-        }
+        updated += update_file(&repo, &file, &records, &mut next, &mut manual)?;
     }
-
-    // Detect moves: a CHANGED hash that disappeared from its file but the file still exists
-    // is already handled above. Cross-file moves cannot be auto-mapped.
 
     if updated > 0 {
         links::write_links(&path, &next)?;
         println!("updated {updated} link(s)");
-    } else {
-        // keep links untouched when nothing could be rewritten
-        let _ = records;
     }
 
     if !manual.is_empty() {
@@ -96,6 +37,71 @@ pub fn run() -> Result<()> {
         anyhow::bail!("{} record(s) need manual re-linking", manual.len());
     }
     Ok(())
+}
+
+fn update_file(
+    repo: &Path,
+    file: &str,
+    records: &[LinkRecord],
+    next: &mut [LinkRecord],
+    manual: &mut Vec<String>,
+) -> Result<usize> {
+    let recs: Vec<&LinkRecord> = records.iter().filter(|r| r.file == file).collect();
+    let Some(worktree) = read_worktree(repo, file)? else {
+        for rec in recs {
+            manual.push(format!(
+                "{}: file deleted; re-link `{}` manually",
+                rec.file, rec.tag
+            ));
+        }
+        return Ok(0);
+    };
+
+    let mut session = ParseSession::new()?;
+    let parsed_now = session.parse_path(file, &worktree)?;
+    let mut changed = Vec::new();
+    for rec in recs {
+        if locate_record(rec, &worktree, parsed_now.as_ref())? == AnchorStatus::Changed {
+            changed.push(rec);
+        }
+    }
+    if changed.is_empty() {
+        return Ok(0);
+    }
+
+    let Some(head_src) = show_head(repo, file)? else {
+        for rec in changed {
+            manual.push(format!(
+                "{}: no HEAD version; re-link `{}` ({}) manually",
+                rec.file, rec.tag, rec.node_kind
+            ));
+        }
+        return Ok(0);
+    };
+
+    let hunks = parse_hunks(&diff_file(repo, file)?);
+    let parsed_head = session.parse_path(file, &head_src)?;
+    let mut updated = 0usize;
+
+    for rec in changed {
+        match refresh_record(
+            rec,
+            &head_src,
+            &worktree,
+            parsed_head.as_ref(),
+            parsed_now.as_ref(),
+            &hunks,
+        ) {
+            Ok(new_rec) => {
+                if let Some(slot) = next.iter_mut().find(|r| *r == rec) {
+                    *slot = new_rec;
+                    updated += 1;
+                }
+            }
+            Err(msg) => manual.push(msg),
+        }
+    }
+    Ok(updated)
 }
 
 fn refresh_record(
@@ -139,12 +145,6 @@ fn refresh_record(
     };
 
     let head_hits = all_named_hits(parsed_head).map_err(|e| format!("{}: {e}", rec.file))?;
-    let head_same_kind_hashes: Vec<String> = head_hits
-        .iter()
-        .filter(|h| h.kind == rec.node_kind)
-        .map(|h| h.hash.clone())
-        .collect();
-
     let candidates = all_named_hits(parsed_now).map_err(|e| format!("{}: {e}", rec.file))?;
     let mut same_kind: Vec<_> = candidates
         .into_iter()
@@ -168,7 +168,11 @@ fn refresh_record(
     // If the mapped node still has a hash that already existed on a *different*
     // HEAD node of the same kind, the original node was deleted and a sibling
     // slid into its place.
-    if new_hit.hash != rec.hash && head_same_kind_hashes.iter().any(|h| h == &new_hit.hash) {
+    if new_hit.hash != rec.hash
+        && head_hits
+            .iter()
+            .any(|h| h.kind == rec.node_kind && h.hash == new_hit.hash)
+    {
         return Err(format!(
             "{}: `{}` ({}) was deleted; re-link `{}` manually",
             rec.file, rec.node_kind, rec.tag, rec.tag

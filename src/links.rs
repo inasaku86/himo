@@ -23,7 +23,7 @@ impl LinkRecord {
     }
 }
 
-pub fn parse_lines_kind(kind: &str) -> Option<usize> {
+fn parse_lines_kind(kind: &str) -> Option<usize> {
     kind.strip_prefix("lines:")
         .and_then(|n| n.parse::<usize>().ok())
         .filter(|n| *n > 0)
