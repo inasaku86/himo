@@ -159,7 +159,7 @@ Tree-sitter WASM grammars are loaded lazily from:
 
 If a grammar is missing, `himo` downloads a pinned `.wasm` into the cache (unless `HIMO_OFFLINE=1`). Unsupported extensions, or files whose grammar cannot be loaded, fall back to `lines:N` with sliding-window hash matching.
 
-Supported mappings include Markdown, TypeScript/TSX/JS, Go, Rust, Python, SQL, YAML, JSON, TOML, and other common extensions.
+Auto-downloaded grammars: Markdown, TypeScript/TSX/JS, Go, Rust, Python, SQL, YAML, JSON, TOML, Terraform (`.tf` / `.tfvars` / `.hcl`), Ruby, Java, Kotlin, Swift, C, C++, C#, PHP, Bash, HTML, CSS, Lua, Scala, and Elixir.
 
 ## Onboarding skill
 
