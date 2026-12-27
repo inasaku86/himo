@@ -1,5 +1,5 @@
 use crate::fallback;
-use crate::git::{self, repo_root};
+use crate::git::{self, repo_relative, repo_root};
 use crate::grammar::language_for_path;
 use crate::links::{self, LinkRecord};
 use crate::parse::{
@@ -7,7 +7,6 @@ use crate::parse::{
 };
 use anyhow::{anyhow, bail, Context, Result};
 use std::io::{self, IsTerminal, Write};
-use std::path::{Path, PathBuf};
 
 pub fn run(tag: &str, target: &str, kind: Option<&str>, lines: Option<usize>) -> Result<()> {
     if tag.trim().is_empty() {
@@ -56,21 +55,6 @@ fn parse_target(target: &str) -> Result<(String, usize)> {
         bail!("target must be <file>:<line>, got `{target}`");
     }
     Ok((file.to_string(), line))
-}
-
-fn repo_relative(repo: &Path, file: &str) -> Result<String> {
-    let path = PathBuf::from(file);
-    let abs = if path.is_absolute() {
-        path
-    } else {
-        std::env::current_dir()?.join(path)
-    };
-    let abs = abs.canonicalize().unwrap_or(abs);
-    let repo = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
-    let rel = abs
-        .strip_prefix(&repo)
-        .with_context(|| format!("{} is outside the repository", abs.display()))?;
-    Ok(rel.to_string_lossy().replace('\\', "/"))
 }
 
 fn link_lines(tag: &str, file: &str, source: &str, line: usize, n: usize) -> Result<LinkRecord> {

@@ -153,6 +153,22 @@ pub fn read_worktree(repo: &Path, file: &str) -> Result<Option<String>> {
         .map_err(|_| anyhow!("{file} is not valid UTF-8"))
 }
 
+/// Normalize `file` to a repo-relative path using `/` separators.
+pub fn repo_relative(repo: &Path, file: &str) -> Result<String> {
+    let path = PathBuf::from(file);
+    let abs = if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let abs = abs.canonicalize().unwrap_or(abs);
+    let repo = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let rel = abs
+        .strip_prefix(&repo)
+        .with_context(|| format!("{} is outside the repository", abs.display()))?;
+    Ok(rel.to_string_lossy().replace('\\', "/"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

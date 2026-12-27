@@ -1,16 +1,9 @@
-use crate::anchor::{format_location, locate_record, AnchorStatus};
-use crate::git::{changed_files, read_worktree, repo_root};
-use crate::links::{self, LinkRecord};
-use crate::parse;
+use crate::anchor::AnchorStatus;
+use crate::git::{changed_files, repo_root};
+use crate::links;
+use crate::resolve::{print_tags, resolve_files};
 use anyhow::Result;
-use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-
-struct Resolved<'a> {
-    record: &'a LinkRecord,
-    status: AnchorStatus,
-}
+use std::collections::BTreeSet;
 
 pub fn run(base: Option<&str>, all: bool) -> Result<()> {
     if base.is_some() && all {
@@ -55,83 +48,6 @@ pub fn run(base: Option<&str>, all: bool) -> Result<()> {
         .map(|r| r.file.clone())
         .collect();
     let resolved = resolve_files(&repo, &records, &peer_files, all)?;
-
-    let mut by_tag: BTreeMap<&str, Vec<Resolved<'_>>> = BTreeMap::new();
-    for item in resolved {
-        if tags_with_changes.contains(item.record.tag.as_str()) {
-            by_tag
-                .entry(item.record.tag.as_str())
-                .or_default()
-                .push(item);
-        }
-    }
-
-    for (tag, mut items) in by_tag {
-        items.sort_by(|a, b| {
-            a.record
-                .file
-                .cmp(&b.record.file)
-                .then(a.record.hash.cmp(&b.record.hash))
-        });
-        println!("[{tag}]");
-        let width = items
-            .iter()
-            .map(|i| format_location(&i.record.file, &i.status).len())
-            .max()
-            .unwrap_or(0);
-        for item in items {
-            let loc = format_location(&item.record.file, &item.status);
-            let label = match item.status {
-                AnchorStatus::Changed => "changed",
-                AnchorStatus::Unmodified { .. } => "unchanged",
-            };
-            println!("  {loc:<width$}  {label}");
-        }
-    }
+    print_tags(resolved, Some(&tags_with_changes));
     Ok(())
-}
-
-fn resolve_files<'a>(
-    repo: &Path,
-    records: &'a [LinkRecord],
-    files: &BTreeSet<String>,
-    parallel: bool,
-) -> Result<Vec<Resolved<'a>>> {
-    let resolve_one = |file: &String| -> Result<Vec<Resolved<'a>>> {
-        let recs: Vec<&LinkRecord> = records.iter().filter(|r| r.file == *file).collect();
-        let Some(source) = read_worktree(repo, file)? else {
-            return Ok(recs
-                .into_iter()
-                .map(|record| Resolved {
-                    record,
-                    status: AnchorStatus::Changed,
-                })
-                .collect());
-        };
-        let needs_ast = recs.iter().any(|r| r.is_lines_fallback().is_none());
-        let parsed = if needs_ast {
-            parse::parse_file(file, &source)?
-        } else {
-            None
-        };
-        recs.into_iter()
-            .map(|record| {
-                Ok(Resolved {
-                    record,
-                    status: locate_record(record, &source, parsed.as_ref())?,
-                })
-            })
-            .collect()
-    };
-
-    let nested: Vec<Result<Vec<Resolved<'a>>>> = if parallel {
-        files.par_iter().map(resolve_one).collect()
-    } else {
-        files.iter().map(resolve_one).collect()
-    };
-    let mut all = Vec::new();
-    for chunk in nested {
-        all.extend(chunk?);
-    }
-    Ok(all)
 }

@@ -514,3 +514,153 @@ fn wasm_typescript_enum_kind_is_raw_node_type() {
     let links = read_links(repo.path());
     assert!(links.contains("enum_declaration"), "{links}");
 }
+
+fn seed_show_repo() -> TempDir {
+    let repo = init_repo();
+    write(repo.path(), "docs/billing.md", BILLING);
+    write(repo.path(), "docs/screen.md", SCREEN);
+    write(repo.path(), "src/domain/user.ts", USER_TS);
+    write(
+        repo.path(),
+        "notes/contract.txt",
+        "alpha\nbravo\ncharlie\ndelta\n",
+    );
+    commit_all(repo.path(), "init");
+    link_kind(repo.path(), "user.status", "docs/billing.md:5", "list");
+    link_kind(
+        repo.path(),
+        "user.status",
+        "src/domain/user.ts:1",
+        "enum_declaration",
+    );
+    link_kind(repo.path(), "billing.retry", "docs/billing.md:9", "list");
+    run_ok(
+        repo.path(),
+        &[
+            "link",
+            "notes.block",
+            "notes/contract.txt:2",
+            "--lines",
+            "2",
+        ],
+    );
+    link_kind(repo.path(), "notes.block", "docs/screen.md:3", "list");
+    commit_all(repo.path(), "link");
+    repo
+}
+
+#[test]
+fn show_prints_every_tag_with_resolved_ranges() {
+    let repo = seed_show_repo();
+    let out = run_ok(repo.path(), &["show"]);
+    assert_eq!(
+        out,
+        "\
+[billing.retry]
+  docs/billing.md:8-9  unchanged
+[notes.block]
+  docs/screen.md:3-4      unchanged
+  notes/contract.txt:2-3  unchanged
+[user.status]
+  docs/billing.md:4-6     unchanged
+  src/domain/user.ts:1-4  unchanged
+"
+    );
+}
+
+#[test]
+fn show_empty_repo_prints_nothing() {
+    let repo = init_repo();
+    let out = run_ok(repo.path(), &["show"]);
+    assert!(out.is_empty(), "{out}");
+}
+
+#[test]
+fn show_tag_prints_unchanged_ranges_and_changed_anchor() {
+    let repo = seed_show_repo();
+    let clean = run_ok(repo.path(), &["show", "user.status"]);
+    assert_eq!(
+        clean,
+        "\
+[user.status]
+  docs/billing.md:4-6     unchanged
+  src/domain/user.ts:1-4  unchanged
+"
+    );
+
+    write(repo.path(), "docs/billing.md", BILLING_PENDING);
+    let drifted = run_ok(repo.path(), &["show", "user.status"]);
+    assert_eq!(
+        drifted,
+        "\
+[user.status]
+  docs/billing.md         changed
+  src/domain/user.ts:1-4  unchanged
+"
+    );
+}
+
+#[test]
+fn show_file_line_prints_peer_locations_for_enclosing_anchor() {
+    let repo = seed_show_repo();
+    let out = run_ok(repo.path(), &["show", "docs/billing.md:5"]);
+    assert_eq!(
+        out,
+        "\
+[user.status]
+  docs/billing.md:4-6     unchanged
+  src/domain/user.ts:1-4  unchanged
+"
+    );
+}
+
+#[test]
+fn show_file_line_works_with_lines_fallback() {
+    let repo = seed_show_repo();
+    let out = run_ok(repo.path(), &["show", "notes/contract.txt:3"]);
+    assert_eq!(
+        out,
+        "\
+[notes.block]
+  docs/screen.md:3-4      unchanged
+  notes/contract.txt:2-3  unchanged
+"
+    );
+}
+
+#[test]
+fn show_file_line_miss_is_an_error() {
+    let repo = seed_show_repo();
+    let output = run(repo.path(), &["show", "docs/billing.md:1"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("no links match 'docs/billing.md:1'"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn show_file_prints_every_tag_referencing_that_file() {
+    let repo = seed_show_repo();
+    let out = run_ok(repo.path(), &["show", "docs/billing.md"]);
+    assert_eq!(
+        out,
+        "\
+[billing.retry]
+  docs/billing.md:8-9  unchanged
+[user.status]
+  docs/billing.md:4-6     unchanged
+  src/domain/user.ts:1-4  unchanged
+"
+    );
+}
+
+#[test]
+fn show_unknown_tag_is_an_error() {
+    let repo = seed_show_repo();
+    let output = run(repo.path(), &["show", "no.such.tag"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no links match 'no.such.tag'"), "{stderr}");
+}
