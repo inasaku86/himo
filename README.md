@@ -4,6 +4,8 @@
 [![Release](https://img.shields.io/github/v/release/inasaku86/himo)](https://github.com/inasaku86/himo/releases/latest)
 [![License: MIT](https://img.shields.io/github/license/inasaku86/himo)](LICENSE)
 
+English | [日本語](README.ja.md)
+
 `himo` is a local CLI that keeps spec and source locations in sync without putting tags or comments in Markdown or code.
 
 You record shared contracts in a single sorted `links` file. `himo show` inspects the current linked locations for a tag, a file, or a line. After an edit, `himo check` prints a deterministic candidate list of every related location for tags whose anchors changed.
