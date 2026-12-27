@@ -6,13 +6,13 @@
 
 `himo` is a local CLI that keeps spec and source locations in sync without putting tags or comments in Markdown or code.
 
-You record shared contracts in a single sorted `links` file. After an edit, `himo check` prints a deterministic candidate list of every related location for tags whose anchors changed.
+You record shared contracts in a single sorted `links` file. `himo show` inspects the current linked locations for a tag, a file, or a line. After an edit, `himo check` prints a deterministic candidate list of every related location for tags whose anchors changed.
 
 ## Why `himo`?
 
 - **0** syntax added to Markdown or source
 - **1** sorted `links` file
-- **3** commands: `link`, `check`, `update`
+- **4** commands: `link`, `show`, `check`, `update`
 - AST-anchored via lazy Tree-sitter WASM, with a `lines:N` fallback when no grammar is available
 - Designed for both humans and coding agents: non-interactive `--kind` / `--lines`, stable text output, no file pollution
 
@@ -142,13 +142,28 @@ user.status    src/domain/user.ts  enum_declaration  7f8e9a01
 
 ```bash
 himo link <tag> <file>:<line> [--kind <node_kind>] [--lines <N>]
+himo show [target]
 himo check [--base <ref> | --all]
 himo update
 ```
 
 - **`himo link`** parses `<file>`, lists enclosing AST nodes at `<line>`, and writes a unique `(node_kind, hash)` anchor. Pass `--kind` or `--lines` to stay non-interactive.
+- **`himo show`** prints linked locations with resolved current line ranges and factual status (`changed` / `unchanged`). With no target it prints every tag. `<target>` may be a tag name, `<file>:<line>`, or `<file>`. A tag name is matched first; otherwise a line selects tags whose current unmodified span covers that line, and a file selects every tag that references it.
 - **`himo check`** looks at `git diff --name-only HEAD` (or `--base <ref>` / `--all`). For every tag with a changed anchor it prints each related location with factual status: `changed` or `unchanged`.
 - **`himo update`** maps each changed `HEAD` node through `git diff HEAD -- <file>` hunks, recomputes the hash, and rewrites `links`. Deleted or cross-file moves are left untouched and reported for manual re-linking.
+
+Inspect locations before editing:
+
+```bash
+himo show user.status
+himo show docs/billing.md:5
+```
+
+```text
+[user.status]
+  docs/billing.md:4-6     unchanged
+  src/domain/user.ts:1-4  unchanged
+```
 
 ### `--kind` / `node_kind`
 

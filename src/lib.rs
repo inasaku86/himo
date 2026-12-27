@@ -7,6 +7,8 @@ pub mod hash;
 pub mod link;
 pub mod links;
 pub mod parse;
+pub mod resolve;
+pub mod show;
 pub mod update;
 
 use anyhow::Result;
@@ -47,6 +49,11 @@ enum Commands {
         #[arg(long)]
         all: bool,
     },
+    /// Inspect linked locations by tag, `<file>:<line>`, or `<file>`.
+    Show {
+        /// Tag name, `<file>:<line>`, or `<file>`. Omit to print every tag.
+        target: Option<String>,
+    },
     /// Refresh hashes for changed anchors by mapping `HEAD` nodes through `git diff`.
     Update,
 }
@@ -61,6 +68,7 @@ pub fn run() -> Result<()> {
             lines,
         } => link::run(&tag, &target, kind.as_deref(), lines),
         Commands::Check { base, all } => check::run(base.as_deref(), all),
+        Commands::Show { target } => show::run(target.as_deref()),
         Commands::Update => update::run(),
     }
 }
