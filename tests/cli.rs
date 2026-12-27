@@ -145,9 +145,9 @@ fn append_inside_tracked_list_is_changed() {
     let out = run_ok(repo.path(), &["check"]);
     assert!(out.contains("[user.status]"), "{out}");
     assert!(out.contains("docs/billing.md"), "{out}");
-    assert!(out.contains("変更あり"), "{out}");
+    assert!(out.contains("  changed"), "{out}");
     assert!(out.contains("docs/screen.md:"), "{out}");
-    assert!(out.contains("未変更・要確認"), "{out}");
+    assert!(out.contains("  unchanged"), "{out}");
 }
 
 #[test]
@@ -276,15 +276,12 @@ fn check_base_all_and_peer_ranges() {
     );
 
     let default_out = run_ok(repo.path(), &["check"]);
-    assert!(
-        default_out.contains("[user.status] 要確認 2件"),
-        "{default_out}"
-    );
+    assert!(default_out.contains("[user.status]"), "{default_out}");
     assert!(default_out.contains("docs/screen.md"), "{default_out}");
-    assert!(default_out.contains("変更あり"), "{default_out}");
+    assert!(default_out.contains("  changed"), "{default_out}");
     assert!(default_out.contains("docs/billing.md:"), "{default_out}");
     assert!(default_out.contains("src/domain/user.ts:"), "{default_out}");
-    assert!(default_out.contains("未変更・要確認"), "{default_out}");
+    assert!(default_out.contains("  unchanged"), "{default_out}");
 
     let base = String::from_utf8_lossy(
         &Command::new("git")
@@ -301,7 +298,7 @@ fn check_base_all_and_peer_ranges() {
     assert!(base_out.contains("[user.status]"), "{base_out}");
 
     let all_out = run_ok(repo.path(), &["check", "--all"]);
-    assert!(all_out.contains("[user.status] 要確認 2件"), "{all_out}");
+    assert!(all_out.contains("[user.status]"), "{all_out}");
     assert!(
         all_out.contains("src/domain/user.ts:1-4") || all_out.contains("src/domain/user.ts:1-"),
         "{all_out}"
@@ -342,7 +339,7 @@ fn update_rewrites_hash_after_edit() {
 ",
     );
     let check_before = run_ok(repo.path(), &["check"]);
-    assert!(check_before.contains("変更あり"), "{check_before}");
+    assert!(check_before.contains("  changed"), "{check_before}");
 
     let update_out = run_ok(repo.path(), &["update"]);
     assert!(update_out.contains("updated"), "{update_out}");
@@ -572,7 +569,7 @@ variable \"region\" {
     let check_before = run_ok(repo.path(), &["check"]);
     assert!(check_before.contains("[storage.logs]"), "{check_before}");
     assert!(check_before.contains("infra/main.tf"), "{check_before}");
-    assert!(check_before.contains("変更あり"), "{check_before}");
+    assert!(check_before.contains("  changed"), "{check_before}");
     assert!(check_before.contains("docs/billing.md:"), "{check_before}");
 
     let before = fs::read_to_string(repo.path().join("links")).unwrap();

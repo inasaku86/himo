@@ -74,11 +74,7 @@ pub fn run(base: Option<&str>, all: bool) -> Result<()> {
                 .cmp(&b.record.file)
                 .then(a.record.hash.cmp(&b.record.hash))
         });
-        let review = items
-            .iter()
-            .filter(|i| i.status != AnchorStatus::Changed)
-            .count();
-        println!("[{tag}] 要確認 {review}件");
+        println!("[{tag}]");
         let width = items
             .iter()
             .map(|i| format_location(&i.record.file, &i.status).len())
@@ -88,10 +84,10 @@ pub fn run(base: Option<&str>, all: bool) -> Result<()> {
             let loc = format_location(&item.record.file, &item.status);
             match item.status {
                 AnchorStatus::Changed => {
-                    println!("  ✓ {loc:<width$}  (変更あり)");
+                    println!("  {loc:<width$}  changed");
                 }
                 AnchorStatus::Unmodified { .. } => {
-                    println!("  □ {loc:<width$}  (未変更・要確認)");
+                    println!("  {loc:<width$}  unchanged");
                 }
             }
         }

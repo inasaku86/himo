@@ -6,7 +6,7 @@
 
 `himo` is a local CLI that keeps spec and source locations in sync without putting tags or comments in Markdown or code.
 
-You record shared contracts in a single sorted `links` file. After an edit, `himo check` prints a deterministic checklist of every related location that still needs review.
+You record shared contracts in a single sorted `links` file. After an edit, `himo check` prints a deterministic candidate list of every related location for tags whose anchors changed.
 
 ## Why `himo`?
 
@@ -86,16 +86,16 @@ Commit `links` with the rest of the tree.
 
 2. Edit a tracked file. Here `docs/billing.md` gains `- pending` under Status.
 
-3. Run `himo check`. The changed anchor is marked, and every peer location for that tag is listed for review:
+3. Run `himo check`. Every location for a tag with a changed anchor is listed with factual status (`changed` / `unchanged`):
 
 ```bash
 himo check
 ```
 
 ```text
-[user.status] 要確認 1件
-  ✓ docs/billing.md         (変更あり)
-  □ src/domain/user.ts:1-4  (未変更・要確認)
+[user.status]
+  docs/billing.md         changed
+  src/domain/user.ts:1-4  unchanged
 ```
 
 A clean tree prints nothing.
@@ -147,7 +147,7 @@ himo update
 ```
 
 - **`himo link`** parses `<file>`, lists enclosing AST nodes at `<line>`, and writes a unique `(node_kind, hash)` anchor. On a TTY it prompts for granularity; scripts and agents should pass `--kind` or `--lines`.
-- **`himo check`** looks at `git diff --name-only HEAD` (or `--base <ref>` / `--all`). For every tag with a changed anchor it prints the peer locations to review. Changed files are marked `変更あり`; unchanged peers are marked `未変更・要確認`.
+- **`himo check`** looks at `git diff --name-only HEAD` (or `--base <ref>` / `--all`). For every tag with a changed anchor it prints each related location with factual status: `changed` or `unchanged`.
 - **`himo update`** maps each changed `HEAD` node through `git diff HEAD -- <file>` hunks, recomputes the hash, and rewrites `links`. Deleted or cross-file moves are left untouched and reported for manual re-linking.
 
 ## Grammars
