@@ -85,6 +85,26 @@ pub fn grammar_spec(language: &str) -> GrammarSpec {
         "terraform" => Some(
             "https://unpkg.com/tree-sitter-wasm@2.0.2/out/terraform/tree-sitter-terraform.wasm",
         ),
+        "ruby" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/ruby/tree-sitter-ruby.wasm"),
+        "java" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/java/tree-sitter-java.wasm"),
+        "kotlin" => {
+            Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/kotlin/tree-sitter-kotlin.wasm")
+        }
+        "swift" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/swift/tree-sitter-swift.wasm"),
+        "c" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/c/tree-sitter-c.wasm"),
+        "cpp" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/cpp/tree-sitter-cpp.wasm"),
+        "c_sharp" => {
+            Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/c_sharp/tree-sitter-c_sharp.wasm")
+        }
+        "php" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/php/tree-sitter-php.wasm"),
+        "bash" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/bash/tree-sitter-bash.wasm"),
+        "html" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/html/tree-sitter-html.wasm"),
+        "css" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/css/tree-sitter-css.wasm"),
+        "lua" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/lua/tree-sitter-lua.wasm"),
+        "scala" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/scala/tree-sitter-scala.wasm"),
+        "elixir" => {
+            Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/elixir/tree-sitter-elixir.wasm")
+        }
         _ => None,
     };
     GrammarSpec {
@@ -271,5 +291,44 @@ mod tests {
                 "https://unpkg.com/tree-sitter-wasm@2.0.2/out/terraform/tree-sitter-terraform.wasm"
             )
         );
+    }
+
+    #[test]
+    fn auto_download_languages_have_urls() {
+        for lang in [
+            "markdown",
+            "typescript",
+            "tsx",
+            "javascript",
+            "go",
+            "rust",
+            "python",
+            "sql",
+            "yaml",
+            "json",
+            "toml",
+            "terraform",
+            "ruby",
+            "java",
+            "kotlin",
+            "swift",
+            "c",
+            "cpp",
+            "c_sharp",
+            "php",
+            "bash",
+            "html",
+            "css",
+            "lua",
+            "scala",
+            "elixir",
+        ] {
+            let spec = grammar_spec(lang);
+            assert_eq!(spec.language, lang);
+            assert!(
+                spec.download_url.is_some(),
+                "{lang} should have an auto-download URL"
+            );
+        }
     }
 }
