@@ -1,12 +1,24 @@
 # himo
 
-`himo` is a local CLI that keeps spec and source locations in sync **without putting tags or comments in Markdown or code**.
+[![CI](https://github.com/inasaku86/himo/actions/workflows/ci.yml/badge.svg)](https://github.com/inasaku86/himo/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/inasaku86/himo)](https://github.com/inasaku86/himo/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/inasaku86/himo)](LICENSE)
+
+`himo` is a local CLI that keeps spec and source locations in sync without putting tags or comments in Markdown or code.
 
 You record shared contracts in a single sorted `links` file. After an edit, `himo check` prints a deterministic checklist of every related location that still needs review.
 
+## Why `himo`?
+
+- **0** syntax added to Markdown or source
+- **1** sorted `links` file
+- **3** commands: `link`, `check`, `update`
+- AST-anchored via lazy Tree-sitter WASM, with a `lines:N` fallback when no grammar is available
+- Designed for both humans and coding agents: non-interactive `--kind` / `--lines`, stable text output, no file pollution
+
 ## Install
 
-Prebuilt binaries are published on [GitHub Releases](https://github.com/inasaku86/himo/releases). After the first `v*` tag is pushed, install with:
+Prebuilt binaries for `v0.1.0` are published on [GitHub Releases](https://github.com/inasaku86/himo/releases). Install with:
 
 ```bash
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/inasaku86/himo/releases/latest/download/himo-installer.sh | sh
@@ -24,18 +36,86 @@ cargo install --git https://github.com/inasaku86/himo
 
 The installer scripts place `himo` in `$CARGO_HOME/bin` (typically `~/.cargo/bin`).
 
-## Release
+## Quickstart
 
-Bump `version` in `Cargo.toml` if needed, merge to `main`, then push a matching tag:
+Start from a Git repository whose specs and source are already committed. This example tracks the `user.status` contract in Markdown and TypeScript.
 
-```bash
-git tag v0.1.0
-git push origin v0.1.0
+`docs/billing.md`:
+
+```markdown
+# Billing
+
+## Status
+- active
+- inactive
+
+## Retry
+- retry once
+- retry twice
 ```
 
-That tag triggers `.github/workflows/release.yml`, which builds the platform archives and publishes them, plus the shell and PowerShell installers, to the GitHub Release.
+`src/domain/user.ts`:
 
-Homebrew is not enabled for the first release. Once `inasaku86/homebrew-tap` exists, add `"homebrew"` to `installers` in `dist-workspace.toml`, set `tap = "inasaku86/homebrew-tap"`, store a `HOMEBREW_TAP_TOKEN` secret with write access to that tap, and rerun `dist generate`.
+```typescript
+export enum Status {
+  Active = "active",
+  Inactive = "inactive",
+}
+```
+
+1. Link each location. Pass `--kind` so the command stays non-interactive:
+
+```bash
+himo link user.status docs/billing.md:5 --kind list
+himo link user.status src/domain/user.ts:1 --kind enum_declaration
+```
+
+```text
+linked user.status  docs/billing.md  list  41c2385d
+linked user.status  src/domain/user.ts  enum_declaration  8eb41c08
+```
+
+`links` is rewritten in lexicographic order:
+
+```text
+user.status  docs/billing.md  list  41c2385d
+user.status  src/domain/user.ts  enum_declaration  8eb41c08
+```
+
+Commit `links` with the rest of the tree.
+
+2. Edit a tracked file. Here `docs/billing.md` gains `- pending` under Status.
+
+3. Run `himo check`. The changed anchor is marked, and every peer location for that tag is listed for review:
+
+```bash
+himo check
+```
+
+```text
+[user.status] 要確認 1件
+  ✓ docs/billing.md         (変更あり)
+  □ src/domain/user.ts:1-4  (未変更・要確認)
+```
+
+A clean tree prints nothing.
+
+4. After the related locations are reviewed (and updated if needed), refresh hashes:
+
+```bash
+himo update
+```
+
+```text
+updated 1 link(s)
+```
+
+```text
+user.status  docs/billing.md  list  e3ef4a8a
+user.status  src/domain/user.ts  enum_declaration  8eb41c08
+```
+
+`himo check` is silent again until the next tracked change.
 
 ## `links` format
 
@@ -67,7 +147,7 @@ himo update
 ```
 
 - **`himo link`** parses `<file>`, lists enclosing AST nodes at `<line>`, and writes a unique `(node_kind, hash)` anchor. On a TTY it prompts for granularity; scripts and agents should pass `--kind` or `--lines`.
-- **`himo check`** looks at `git diff --name-only HEAD` (or `--base <ref>` / `--all`), marks each anchor `UNMODIFIED` or `CHANGED`, and for every tag with a change prints the peer locations to review.
+- **`himo check`** looks at `git diff --name-only HEAD` (or `--base <ref>` / `--all`). For every tag with a changed anchor it prints the peer locations to review. Changed files are marked `変更あり`; unchanged peers are marked `未変更・要確認`.
 - **`himo update`** maps each changed `HEAD` node through `git diff HEAD -- <file>` hunks, recomputes the hash, and rewrites `links`. Deleted or cross-file moves are left untouched and reported for manual re-linking.
 
 ## Grammars
@@ -84,6 +164,19 @@ Supported mappings include Markdown, TypeScript/TSX/JS, Go, Rust, Python, SQL, Y
 ## Onboarding skill
 
 Drop [`skills/himo-onboarding/SKILL.md`](skills/himo-onboarding/SKILL.md) into an existing repository. The skill scans specs and code, proposes initial shared contract tags, and bootstraps `links` with `himo link`.
+
+## Release
+
+Bump `version` in `Cargo.toml` if needed, merge to `main`, then push a matching tag:
+
+```bash
+git tag v0.1.1
+git push origin v0.1.1
+```
+
+That tag triggers `.github/workflows/release.yml`, which builds the platform archives and publishes them, plus the shell and PowerShell installers, to the GitHub Release.
+
+Homebrew is not enabled yet. Once `inasaku86/homebrew-tap` exists, add `"homebrew"` to `installers` in `dist-workspace.toml`, set `tap = "inasaku86/homebrew-tap"`, store a `HOMEBREW_TAP_TOKEN` secret with write access to that tap, and rerun `dist generate`.
 
 ## Development
 
