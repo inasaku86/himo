@@ -10,14 +10,6 @@ English | [日本語](README.ja.md)
 
 You record shared contracts in a single sorted `links` file. `himo show` inspects the current linked locations for a tag, a file, or a line. After an edit, `himo check` prints a deterministic candidate list of every related location for tags whose anchors changed.
 
-## Why `himo`?
-
-- **0** syntax added to Markdown or source
-- **1** sorted `links` file
-- **4** commands: `link`, `show`, `check`, `update`
-- AST-anchored via lazy Tree-sitter WASM, with a `lines:N` fallback when no grammar is available
-- Designed for both humans and coding agents: non-interactive `--kind` / `--lines`, stable text output, no file pollution
-
 ## Install
 
 Prebuilt binaries for `v0.2.0` are published on [GitHub Releases](https://github.com/inasaku86/himo/releases). Install with:
