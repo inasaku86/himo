@@ -146,9 +146,24 @@ himo check [--base <ref> | --all]
 himo update
 ```
 
-- **`himo link`** parses `<file>`, lists enclosing AST nodes at `<line>`, and writes a unique `(node_kind, hash)` anchor. On a TTY it prompts for granularity; scripts and agents should pass `--kind` or `--lines`.
+- **`himo link`** parses `<file>`, lists enclosing AST nodes at `<line>`, and writes a unique `(node_kind, hash)` anchor. Pass `--kind` or `--lines` to stay non-interactive.
 - **`himo check`** looks at `git diff --name-only HEAD` (or `--base <ref>` / `--all`). For every tag with a changed anchor it prints each related location with factual status: `changed` or `unchanged`.
 - **`himo update`** maps each changed `HEAD` node through `git diff HEAD -- <file>` hunks, recomputes the hash, and rewrites `links`. Deleted or cross-file moves are left untouched and reported for manual re-linking.
+
+### `--kind` / `node_kind`
+
+`--kind` is the raw AST node type name defined by each language's Tree-sitter grammar. It is not a fixed `himo`-specific list. Examples: `enum_declaration` in TypeScript, `block` in Terraform, `list_item` in Markdown. When a language is unsupported, or you are offline without a cached grammar, `himo` falls back to `lines:<N>` sliding-window matching.
+
+Find `--kind` for any line:
+
+- **Interactive (TTY):** run `himo link <tag> <file>:<line>` without `--kind` and pick a granularity from the interactive prompt.
+- **Non-interactive (scripts / AI agents):** run `himo link <tag> <file>:<line>` without `--kind`. `himo` prints `candidates: <kind>:<lines>, ...` (from innermost to outermost enclosing node at that line). Rerun with `--kind <kind>`.
+
+```bash
+himo link user.status src/domain/user.ts:1
+# candidates: identifier:1, enum_body:1-4, enum_declaration:1-4, export_statement:1-4, program:1-4
+himo link user.status src/domain/user.ts:1 --kind enum_declaration
+```
 
 ## Grammars
 
