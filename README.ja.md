@@ -8,19 +8,11 @@
 
 `himo` は、Markdown やソースコードにタグやコメントを埋め込まずに、仕様と実装の対応箇所を同期し続けるためのローカル CLI です。
 
-共有する規約（コントラクト）はソート済みの単一ファイル `links` に記録します。`himo show` でタグ・ファイル・行番号に紐づく現在の箇所を確認でき、仕様ドキュメントやソースコードの編集後に `himo check` を実行すると、対応するタグの関連箇所をリストとして一覧表示します。
-
-## なぜ `himo` か
-
-- **0** — Markdown やソースコードへの独自記法・コメント追加なし
-- **1** — 管理するのはソート済みの `links` ファイルのみ
-- **4** — コマンドは `link`、`show`、`check`、`update` のみ
-- Tree-sitter WASM の遅延ロードによる AST アンカー（グラマー未対応時は `lines:N` にフォールバック）
-- 人間にもコーディングエージェントにも扱いやすい設計: 非対話の `--kind` / `--lines`、安定したテキスト出力、ファイル汚染なし
+関連箇所をタグでまとめて、ソート済みの単一ファイル `links` に記録します。`himo show` でタグ・ファイル・行番号に紐づく現在の箇所を確認でき、仕様ドキュメントやソースコードの編集後に `himo check` を実行すると、対応するタグの関連箇所をリストとして一覧表示します。
 
 ## インストール
 
-`v0.1.1` のビルド済みバイナリは [GitHub Releases](https://github.com/inasaku86/himo/releases) で公開しています。
+`v0.2.0` のビルド済みバイナリは [GitHub Releases](https://github.com/inasaku86/himo/releases) で公開しています。
 
 ```bash
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/inasaku86/himo/releases/latest/download/himo-installer.sh | sh
@@ -40,7 +32,7 @@ cargo install --git https://github.com/inasaku86/himo
 
 ## クイックスタート
 
-仕様書とソースコードがすでにコミットされている Git リポジトリから始めます。ここでは Markdown と TypeScript にまたがる `user.status` 規約を追跡してみます。
+仕様書とソースコードがすでにコミットされている Git リポジトリから始めます。ここでは Markdown と TypeScript にまたがる対応箇所を `user.status` タグで紐づけてみます。
 
 `docs/billing.md`:
 
@@ -135,7 +127,7 @@ user.status    docs/billing.md     list       a1b2c3d4
 user.status    src/domain/user.ts  enum_declaration  7f8e9a01
 ```
 
-- `tag` — 論理的な規約 / グループ ID
+- `tag` — 関連箇所をまとめるタグ ID
 - `file` — リポジトリルートからの相対パス
 - `node_kind` — Tree-sitter の生の `node.type`（言語非依存）。グラマーが利用できない場合は `lines:N`
 - `hash` — ノードの正規化テキスト（CRLF → LF、各行末の空白を除去）の SHA-256 先頭 8 文字（小文字 16 進数）
@@ -195,25 +187,4 @@ Tree-sitter の WASM グラマーは以下の順で遅延ロードされます�
 
 ## オンボーディングスキル
 
-[`skills/himo-onboarding/SKILL.md`](skills/himo-onboarding/SKILL.md) を既存リポジトリに配置すると、仕様書とコードを走査して共有コントラクトの初期タグ候補を提案し、`himo link` で `links` をブートストラップできます。
-
-## リリース
-
-必要に応じて `Cargo.toml` の `version` を更新して `main` にマージし、対応するタグをプッシュします。
-
-```bash
-git tag v0.1.1
-git push origin v0.1.1
-```
-
-タグをプッシュすると `.github/workflows/release.yml` が起動し、各プラットフォーム向けアーカイブとシェル / PowerShell 用インストーラをビルドして GitHub Release に公開します。
-
-Homebrew はまだ有効化していません。`inasaku86/homebrew-tap` を作成したら、`dist-workspace.toml` の `installers` に `"homebrew"` を追加して `tap = "inasaku86/homebrew-tap"` を設定し、同 tap への書き込み権限を持つ `HOMEBREW_TAP_TOKEN` シークレットを登録したうえで `dist generate` を再実行してください。
-
-## 開発
-
-```bash
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-HIMO_GRAMMAR_DIR=tests/grammars HIMO_OFFLINE=1 cargo test
-```
+[`skills/himo-onboarding/SKILL.md`](skills/himo-onboarding/SKILL.md) を既存リポジトリに配置すると、仕様書とコードを走査して関連箇所の初期タグ候補を提案し、`himo link` で `links` をブートストラップできます。

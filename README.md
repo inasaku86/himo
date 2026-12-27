@@ -8,19 +8,11 @@ English | [日本語](README.ja.md)
 
 `himo` is a local CLI that keeps spec and source locations in sync without putting tags or comments in Markdown or code.
 
-You record shared contracts in a single sorted `links` file. `himo show` inspects the current linked locations for a tag, a file, or a line. After an edit, `himo check` prints a deterministic candidate list of every related location for tags whose anchors changed.
-
-## Why `himo`?
-
-- **0** syntax added to Markdown or source
-- **1** sorted `links` file
-- **4** commands: `link`, `show`, `check`, `update`
-- AST-anchored via lazy Tree-sitter WASM, with a `lines:N` fallback when no grammar is available
-- Designed for both humans and coding agents: non-interactive `--kind` / `--lines`, stable text output, no file pollution
+You group related locations under a tag in a single sorted `links` file. `himo show` inspects the current linked locations for a tag, a file, or a line. After an edit, `himo check` prints a deterministic candidate list of every related location for tags whose anchors changed.
 
 ## Install
 
-Prebuilt binaries for `v0.1.1` are published on [GitHub Releases](https://github.com/inasaku86/himo/releases). Install with:
+Prebuilt binaries for `v0.2.0` are published on [GitHub Releases](https://github.com/inasaku86/himo/releases). Install with:
 
 ```bash
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/inasaku86/himo/releases/latest/download/himo-installer.sh | sh
@@ -40,7 +32,7 @@ The installer scripts place `himo` in `$CARGO_HOME/bin` (typically `~/.cargo/bin
 
 ## Quickstart
 
-Start from a Git repository whose specs and source are already committed. This example tracks the `user.status` contract in Markdown and TypeScript.
+Start from a Git repository whose specs and source are already committed. This example tracks related locations under the `user.status` tag in Markdown and TypeScript.
 
 `docs/billing.md`:
 
@@ -135,7 +127,7 @@ user.status    docs/billing.md     list       a1b2c3d4
 user.status    src/domain/user.ts  enum_declaration  7f8e9a01
 ```
 
-- `tag` — logical contract / group id
+- `tag` — logical group ID for related locations
 - `file` — repo-relative path
 - `node_kind` — raw Tree-sitter `node.type` (language-agnostic), or `lines:N` when no grammar is available
 - `hash` — first 8 lowercase hex chars of SHA-256 over the node's normalized text (CRLF → LF, trailing spaces trimmed per line)
@@ -195,25 +187,4 @@ Auto-downloaded grammars: Markdown, TypeScript/TSX/JS, Go, Rust, Python, SQL, YA
 
 ## Onboarding skill
 
-Drop [`skills/himo-onboarding/SKILL.md`](skills/himo-onboarding/SKILL.md) into an existing repository. The skill scans specs and code, proposes initial shared contract tags, and bootstraps `links` with `himo link`.
-
-## Release
-
-Bump `version` in `Cargo.toml` if needed, merge to `main`, then push a matching tag:
-
-```bash
-git tag v0.1.1
-git push origin v0.1.1
-```
-
-That tag triggers `.github/workflows/release.yml`, which builds the platform archives and publishes them, plus the shell and PowerShell installers, to the GitHub Release.
-
-Homebrew is not enabled yet. Once `inasaku86/homebrew-tap` exists, add `"homebrew"` to `installers` in `dist-workspace.toml`, set `tap = "inasaku86/homebrew-tap"`, store a `HOMEBREW_TAP_TOKEN` secret with write access to that tap, and rerun `dist generate`.
-
-## Development
-
-```bash
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-HIMO_GRAMMAR_DIR=tests/grammars HIMO_OFFLINE=1 cargo test
-```
+Drop [`skills/himo-onboarding/SKILL.md`](skills/himo-onboarding/SKILL.md) into an existing repository. The skill scans specs and code, proposes initial tags for related locations, and bootstraps `links` with `himo link`.
