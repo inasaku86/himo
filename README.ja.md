@@ -129,7 +129,7 @@ user.status    src/domain/user.ts  enum_declaration  7f8e9a01
 
 - `tag` — 関連箇所をまとめるタグ ID
 - `file` — リポジトリルートからの相対パス
-- `node_kind` — Tree-sitter の生の `node.type`（言語非依存）。グラマーが利用できない場合は `lines:N`
+- `node_kind` — Tree-sitter の生の `node.type`（言語非依存）。パーサーが利用できない場合は `lines:N`
 - `hash` — ノードの正規化テキスト（CRLF → LF、各行末の空白を除去）の SHA-256 先頭 8 文字（小文字 16 進数）
 
 ## コマンド
@@ -161,7 +161,7 @@ himo show docs/billing.md:5
 
 ### `--kind` / `node_kind`
 
-`--kind` に指定するのは各言語の Tree-sitter グラマーが定義する生の AST ノード種別名であり、`himo` 独自の固定リストではありません。たとえば TypeScript なら `enum_declaration`、Terraform なら `block`、Markdown なら `list_item` です。未対応の言語や、グラマー未キャッシュのオフライン環境では、`lines:<N>` のスライディングウィンドウ照合にフォールバックします。
+`--kind` に指定するのは各言語の Tree-sitter パーサーが定義する生の AST ノード種別名であり、`himo` 独自の固定リストではありません。たとえば TypeScript なら `enum_declaration`、Terraform なら `block`、Markdown なら `list_item` です。未対応の言語や、パーサー未キャッシュのオフライン環境では、`lines:<N>` のスライディングウィンドウ照合にフォールバックします。
 
 任意の行で使える `--kind` の調べ方:
 
@@ -174,14 +174,14 @@ himo link user.status src/domain/user.ts:1
 himo link user.status src/domain/user.ts:1 --kind enum_declaration
 ```
 
-## グラマー
+## 言語パーサー
 
-Tree-sitter の WASM グラマーは以下の順で遅延ロードされます。
+Tree-sitter の WASM パーサーは以下の順で遅延ロードされます。
 
 1. `$HIMO_GRAMMAR_DIR`（設定されている場合）
 2. `~/.cache/himo/grammars`
 
-キャッシュに見つからない場合、`himo` はバージョン固定済みの `.wasm` を自動ダウンロードします（`HIMO_OFFLINE=1` を指定している場合を除く）。未対応の拡張子やグラマーを読み込めないファイルは、`lines:N` によるスライディングウィンドウのハッシュ照合にフォールバックします。
+キャッシュに見つからない場合、`himo` はバージョン固定済みの `.wasm` を自動ダウンロードします（`HIMO_OFFLINE=1` を指定している場合を除く）。未対応の拡張子やパーサーを読み込めないファイルは、`lines:N` によるスライディングウィンドウのハッシュ照合にフォールバックします。
 
 自動ダウンロード対応言語: Markdown、TypeScript/TSX/JS、Go、Rust、Python、SQL、YAML、JSON、TOML、Terraform（`.tf` / `.tfvars` / `.hcl`）、Ruby、Java、Kotlin、Swift、C、C++、C#、PHP、Bash、HTML、CSS、Lua、Scala、Elixir。
 
