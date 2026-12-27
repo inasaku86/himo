@@ -11,7 +11,7 @@ Use this skill when a repository should adopt `himo` for the first time. The goa
 
 - `himo` is on `PATH` (`himo --help` works). If it is not, install with `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/inasaku86/himo/releases/latest/download/himo-installer.sh | sh`.
 - The working tree is a Git repository.
-- Grammars can load (`HIMO_GRAMMAR_DIR` or `~/.cache/himo/grammars`). If a grammar is missing, `himo link --lines <N>` still works.
+- `himo` auto-downloads Tree-sitter WASM grammars lazily into `~/.cache/himo/grammars` on first use for the 26 supported languages (including Terraform `.tf`/`.tfvars`/`.hcl`, Markdown, TS/JS, Go, Rust, Python, SQL, YAML, JSON, TOML, and others). No manual grammar setup is needed when online. `HIMO_GRAMMAR_DIR` is an optional override (e.g. offline/vendored grammars). If a language is unsupported, or you are offline without a cached grammar, use `himo link --lines <N>`.
 
 ## Steps
 
@@ -34,6 +34,7 @@ Use this skill when a repository should adopt `himo` for the first time. The goa
      himo link user.status src/domain/user.ts:4 --kind enum_declaration
      ```
 
+   - If you do not know the exact Tree-sitter `--kind` at `<file>:<line>` (for example `block` in Terraform `.tf`), run `himo link <tag> <file>:<line>` without `--kind`. In a non-interactive shell this fails and prints the candidate `node_kind`s at that line (`candidates: block:1-3, ...`); rerun with `--kind`.
    - If the extension is unsupported or the grammar is unavailable:
 
      ```bash
