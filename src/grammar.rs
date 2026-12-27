@@ -12,145 +12,94 @@ pub struct GrammarSpec {
     pub download_url: Option<&'static str>,
 }
 
+struct LanguageDef {
+    name: &'static str,
+    extensions: &'static [&'static str],
+    download_url: &'static str,
+}
+
+const fn lang(
+    name: &'static str,
+    extensions: &'static [&'static str],
+    download_url: &'static str,
+) -> LanguageDef {
+    LanguageDef {
+        name,
+        extensions,
+        download_url,
+    }
+}
+
+/// Single source of truth for extension mapping and pinned grammar downloads.
+const LANGUAGES: &[LanguageDef] = &[
+    lang("markdown", &["md", "markdown", "mdx"], "https://github.com/tree-sitter-grammars/tree-sitter-markdown/releases/download/v0.5.1/tree-sitter-markdown.wasm"),
+    lang("typescript", &["ts", "mts", "cts"], "https://github.com/tree-sitter/tree-sitter-typescript/releases/download/v0.23.2/tree-sitter-typescript.wasm"),
+    lang("tsx", &["tsx"], "https://github.com/tree-sitter/tree-sitter-typescript/releases/download/v0.23.2/tree-sitter-tsx.wasm"),
+    lang("javascript", &["js", "mjs", "cjs", "jsx"], "https://github.com/tree-sitter/tree-sitter-javascript/releases/download/v0.25.0/tree-sitter-javascript.wasm"),
+    lang("go", &["go"], "https://github.com/tree-sitter/tree-sitter-go/releases/download/v0.25.0/tree-sitter-go.wasm"),
+    lang("rust", &["rs"], "https://github.com/tree-sitter/tree-sitter-rust/releases/download/v0.24.2/tree-sitter-rust.wasm"),
+    lang("python", &["py", "pyi"], "https://github.com/tree-sitter/tree-sitter-python/releases/download/v0.25.0/tree-sitter-python.wasm"),
+    lang("sql", &["sql"], "https://unpkg.com/tree-sitter-wasm@2.0.2/out/sql/tree-sitter-sql.wasm"),
+    lang("yaml", &["yml", "yaml"], "https://github.com/tree-sitter-grammars/tree-sitter-yaml/releases/download/v0.7.2/tree-sitter-yaml.wasm"),
+    lang("json", &["json", "jsonc"], "https://github.com/tree-sitter/tree-sitter-json/releases/download/v0.24.8/tree-sitter-json.wasm"),
+    lang("toml", &["toml"], "https://github.com/tree-sitter-grammars/tree-sitter-toml/releases/download/v0.7.0/tree-sitter-toml.wasm"),
+    lang("ruby", &["rb"], "https://unpkg.com/tree-sitter-wasm@2.0.2/out/ruby/tree-sitter-ruby.wasm"),
+    lang("java", &["java"], "https://unpkg.com/tree-sitter-wasm@2.0.2/out/java/tree-sitter-java.wasm"),
+    lang("kotlin", &["kt", "kts"], "https://unpkg.com/tree-sitter-wasm@2.0.2/out/kotlin/tree-sitter-kotlin.wasm"),
+    lang("swift", &["swift"], "https://unpkg.com/tree-sitter-wasm@2.0.2/out/swift/tree-sitter-swift.wasm"),
+    lang("c", &["c", "h"], "https://unpkg.com/tree-sitter-wasm@2.0.2/out/c/tree-sitter-c.wasm"),
+    lang("cpp", &["cc", "cpp", "cxx", "hpp", "hh", "hxx"], "https://unpkg.com/tree-sitter-wasm@2.0.2/out/cpp/tree-sitter-cpp.wasm"),
+    lang("c_sharp", &["cs"], "https://unpkg.com/tree-sitter-wasm@2.0.2/out/c_sharp/tree-sitter-c_sharp.wasm"),
+    lang("php", &["php"], "https://unpkg.com/tree-sitter-wasm@2.0.2/out/php/tree-sitter-php.wasm"),
+    lang("terraform", &["tf", "tfvars", "hcl"], "https://unpkg.com/tree-sitter-wasm@2.0.2/out/terraform/tree-sitter-terraform.wasm"),
+    lang("bash", &["sh", "bash"], "https://unpkg.com/tree-sitter-wasm@2.0.2/out/bash/tree-sitter-bash.wasm"),
+    lang("html", &["html", "htm"], "https://unpkg.com/tree-sitter-wasm@2.0.2/out/html/tree-sitter-html.wasm"),
+    lang("css", &["css"], "https://unpkg.com/tree-sitter-wasm@2.0.2/out/css/tree-sitter-css.wasm"),
+    lang("lua", &["lua"], "https://unpkg.com/tree-sitter-wasm@2.0.2/out/lua/tree-sitter-lua.wasm"),
+    lang("scala", &["scala", "sc"], "https://unpkg.com/tree-sitter-wasm@2.0.2/out/scala/tree-sitter-scala.wasm"),
+    lang("elixir", &["ex", "exs"], "https://unpkg.com/tree-sitter-wasm@2.0.2/out/elixir/tree-sitter-elixir.wasm"),
+];
+
+fn language_def(language: &str) -> Option<&'static LanguageDef> {
+    LANGUAGES.iter().find(|lang| lang.name == language)
+}
+
 /// Map a file extension to a Tree-sitter language name.
 pub fn language_for_path(path: &str) -> Option<&'static str> {
     let ext = Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())?;
-    Some(match ext.as_str() {
-        "md" | "markdown" | "mdx" => "markdown",
-        "ts" | "mts" | "cts" => "typescript",
-        "tsx" => "tsx",
-        "js" | "mjs" | "cjs" | "jsx" => "javascript",
-        "go" => "go",
-        "rs" => "rust",
-        "py" | "pyi" => "python",
-        "sql" => "sql",
-        "yml" | "yaml" => "yaml",
-        "json" | "jsonc" => "json",
-        "toml" => "toml",
-        "rb" => "ruby",
-        "java" => "java",
-        "kt" | "kts" => "kotlin",
-        "swift" => "swift",
-        "c" | "h" => "c",
-        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
-        "cs" => "c_sharp",
-        "php" => "php",
-        "tf" | "tfvars" | "hcl" => "terraform",
-        "sh" | "bash" => "bash",
-        "html" | "htm" => "html",
-        "css" => "css",
-        "lua" => "lua",
-        "scala" | "sc" => "scala",
-        "ex" | "exs" => "elixir",
-        _ => return None,
-    })
+    LANGUAGES
+        .iter()
+        .find(|lang| lang.extensions.contains(&ext.as_str()))
+        .map(|lang| lang.name)
 }
 
 pub fn grammar_spec(language: &str) -> GrammarSpec {
-    let download_url = match language {
-        "markdown" => Some(
-            "https://github.com/tree-sitter-grammars/tree-sitter-markdown/releases/download/v0.5.1/tree-sitter-markdown.wasm",
-        ),
-        "typescript" => Some(
-            "https://github.com/tree-sitter/tree-sitter-typescript/releases/download/v0.23.2/tree-sitter-typescript.wasm",
-        ),
-        "tsx" => Some(
-            "https://github.com/tree-sitter/tree-sitter-typescript/releases/download/v0.23.2/tree-sitter-tsx.wasm",
-        ),
-        "javascript" => Some(
-            "https://github.com/tree-sitter/tree-sitter-javascript/releases/download/v0.25.0/tree-sitter-javascript.wasm",
-        ),
-        "go" => Some(
-            "https://github.com/tree-sitter/tree-sitter-go/releases/download/v0.25.0/tree-sitter-go.wasm",
-        ),
-        "rust" => Some(
-            "https://github.com/tree-sitter/tree-sitter-rust/releases/download/v0.24.2/tree-sitter-rust.wasm",
-        ),
-        "python" => Some(
-            "https://github.com/tree-sitter/tree-sitter-python/releases/download/v0.25.0/tree-sitter-python.wasm",
-        ),
-        "sql" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/sql/tree-sitter-sql.wasm"),
-        "yaml" => Some(
-            "https://github.com/tree-sitter-grammars/tree-sitter-yaml/releases/download/v0.7.2/tree-sitter-yaml.wasm",
-        ),
-        "json" => Some(
-            "https://github.com/tree-sitter/tree-sitter-json/releases/download/v0.24.8/tree-sitter-json.wasm",
-        ),
-        "toml" => Some(
-            "https://github.com/tree-sitter-grammars/tree-sitter-toml/releases/download/v0.7.0/tree-sitter-toml.wasm",
-        ),
-        "terraform" => Some(
-            "https://unpkg.com/tree-sitter-wasm@2.0.2/out/terraform/tree-sitter-terraform.wasm",
-        ),
-        "ruby" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/ruby/tree-sitter-ruby.wasm"),
-        "java" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/java/tree-sitter-java.wasm"),
-        "kotlin" => {
-            Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/kotlin/tree-sitter-kotlin.wasm")
-        }
-        "swift" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/swift/tree-sitter-swift.wasm"),
-        "c" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/c/tree-sitter-c.wasm"),
-        "cpp" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/cpp/tree-sitter-cpp.wasm"),
-        "c_sharp" => {
-            Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/c_sharp/tree-sitter-c_sharp.wasm")
-        }
-        "php" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/php/tree-sitter-php.wasm"),
-        "bash" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/bash/tree-sitter-bash.wasm"),
-        "html" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/html/tree-sitter-html.wasm"),
-        "css" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/css/tree-sitter-css.wasm"),
-        "lua" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/lua/tree-sitter-lua.wasm"),
-        "scala" => Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/scala/tree-sitter-scala.wasm"),
-        "elixir" => {
-            Some("https://unpkg.com/tree-sitter-wasm@2.0.2/out/elixir/tree-sitter-elixir.wasm")
-        }
-        _ => None,
-    };
-    GrammarSpec {
-        language: language_static(language),
-        download_url,
+    match language_def(language) {
+        Some(lang) => GrammarSpec {
+            language: lang.name,
+            download_url: Some(lang.download_url),
+        },
+        None => GrammarSpec {
+            language: "unknown",
+            download_url: None,
+        },
     }
 }
 
-fn language_static(language: &str) -> &'static str {
-    match language {
-        "markdown" => "markdown",
-        "typescript" => "typescript",
-        "tsx" => "tsx",
-        "javascript" => "javascript",
-        "go" => "go",
-        "rust" => "rust",
-        "python" => "python",
-        "sql" => "sql",
-        "yaml" => "yaml",
-        "json" => "json",
-        "toml" => "toml",
-        "ruby" => "ruby",
-        "java" => "java",
-        "kotlin" => "kotlin",
-        "swift" => "swift",
-        "c" => "c",
-        "cpp" => "cpp",
-        "c_sharp" => "c_sharp",
-        "php" => "php",
-        "terraform" => "terraform",
-        "bash" => "bash",
-        "html" => "html",
-        "css" => "css",
-        "lua" => "lua",
-        "scala" => "scala",
-        "elixir" => "elixir",
-        _ => "unknown",
+fn grammar_dir_override() -> Option<PathBuf> {
+    match std::env::var("HIMO_GRAMMAR_DIR") {
+        Ok(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
+        _ => None,
     }
 }
 
 pub fn grammar_search_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Ok(override_dir) = std::env::var("HIMO_GRAMMAR_DIR") {
-        if !override_dir.is_empty() {
-            dirs.push(PathBuf::from(override_dir));
-        }
+    if let Some(override_dir) = grammar_dir_override() {
+        dirs.push(override_dir);
     }
     if let Some(cache) = dirs::cache_dir() {
         dirs.push(cache.join("himo").join("grammars"));
@@ -161,10 +110,8 @@ pub fn grammar_search_dirs() -> Vec<PathBuf> {
 }
 
 pub fn cache_dir() -> PathBuf {
-    if let Ok(override_dir) = std::env::var("HIMO_GRAMMAR_DIR") {
-        if !override_dir.is_empty() {
-            return PathBuf::from(override_dir);
-        }
+    if let Some(override_dir) = grammar_dir_override() {
+        return override_dir;
     }
     dirs::cache_dir()
         .or_else(|| dirs::home_dir().map(|h| h.join(".cache")))

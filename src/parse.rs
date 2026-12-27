@@ -44,7 +44,7 @@ impl ParseSession {
         }
     }
 
-    pub fn parse_language(&mut self, language: &str, source: &str) -> Result<ParsedFile> {
+    fn parse_language(&mut self, language: &str, source: &str) -> Result<ParsedFile> {
         let lang = self.loader.language(language)?;
         self.parser
             .set_language(&lang)
@@ -60,7 +60,11 @@ impl ParseSession {
     }
 }
 
-pub fn line_span(node: Node) -> (usize, usize) {
+pub fn parse_file(path: &str, source: &str) -> Result<Option<ParsedFile>> {
+    ParseSession::new()?.parse_path(path, source)
+}
+
+fn line_span(node: Node) -> (usize, usize) {
     let start = node.start_position().row + 1;
     let end_pos = node.end_position();
     let end = if end_pos.column == 0 && end_pos.row > node.start_position().row {
@@ -71,17 +75,12 @@ pub fn line_span(node: Node) -> (usize, usize) {
     (start, end.max(start))
 }
 
-pub fn node_covers_line(node: Node, line: usize) -> bool {
-    let (start, end) = line_span(node);
-    start <= line && line <= end
-}
-
-pub fn node_text<'a>(node: Node, source: &'a str) -> Result<&'a str> {
+fn node_text<'a>(node: Node, source: &'a str) -> Result<&'a str> {
     node.utf8_text(source.as_bytes())
         .map_err(|e| anyhow!("node text is not utf-8: {e}"))
 }
 
-pub fn hit_from_node(node: Node, source: &str) -> Result<NodeHit> {
+fn hit_from_node(node: Node, source: &str) -> Result<NodeHit> {
     let text = node_text(node, source)?;
     let (start_line, end_line) = line_span(node);
     Ok(NodeHit {
@@ -94,7 +93,7 @@ pub fn hit_from_node(node: Node, source: &str) -> Result<NodeHit> {
     })
 }
 
-pub fn walk_named<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
+fn walk_named<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
     if node.is_named() {
         out.push(node);
     }

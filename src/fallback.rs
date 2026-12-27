@@ -1,8 +1,8 @@
-use crate::hash::hash_normalized;
+use crate::hash::{hash_normalized, unify_newlines};
 
 /// Split source into normalized lines (CRLF handled, trailing spaces trimmed).
 pub fn normalized_lines(source: &str) -> Vec<String> {
-    let unified = source.replace("\r\n", "\n").replace('\r', "\n");
+    let unified = unify_newlines(source);
     let mut lines: Vec<String> = unified
         .split('\n')
         .map(|line| line.trim_end_matches(' ').to_string())
@@ -17,14 +17,14 @@ pub fn normalized_lines(source: &str) -> Vec<String> {
     lines
 }
 
-pub fn window_text(lines: &[String], start: usize, n: usize) -> Option<String> {
+fn window_text(lines: &[String], start: usize, n: usize) -> Option<String> {
     if n == 0 || start + n > lines.len() {
         return None;
     }
     Some(lines[start..start + n].join("\n"))
 }
 
-pub fn window_hash(lines: &[String], start: usize, n: usize) -> Option<String> {
+fn window_hash(lines: &[String], start: usize, n: usize) -> Option<String> {
     window_text(lines, start, n).map(|text| hash_normalized(&text))
 }
 

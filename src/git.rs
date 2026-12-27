@@ -30,10 +30,7 @@ pub fn repo_root() -> Result<PathBuf> {
     Ok(PathBuf::from(root))
 }
 
-pub fn changed_files(repo: &Path, base: Option<&str>, all: bool) -> Result<Vec<String>> {
-    if all {
-        return Ok(Vec::new());
-    }
+pub fn changed_files(repo: &Path, base: Option<&str>) -> Result<Vec<String>> {
     let spec = base.unwrap_or("HEAD");
     let out = git(repo, &["diff", "--name-only", spec])?;
     let mut files: Vec<String> = out
