@@ -8,7 +8,7 @@
 
 `himo` は、Markdown やソースコードにタグやコメントを埋め込まずに、仕様と実装の対応箇所を同期し続けるためのローカル CLI です。
 
-共有する規約（コントラクト）はソート済みの単一ファイル `links` に記録します。`himo show` でタグ・ファイル・行番号に紐づく現在の箇所を確認でき、編集後に `himo check` を実行すると、アンカーが変わったタグの関連箇所をすべて決定的な候補リストとして一覧表示します。
+関連箇所をタグでまとめて、ソート済みの単一ファイル `links` に記録します。`himo show` でタグ・ファイル・行番号に紐づく現在の箇所を確認でき、編集後に `himo check` を実行すると、アンカーが変わったタグの関連箇所をすべて決定的な候補リストとして一覧表示します。
 
 ## インストール
 
@@ -32,7 +32,7 @@ cargo install --git https://github.com/inasaku86/himo
 
 ## クイックスタート
 
-仕様書とソースコードがすでにコミットされている Git リポジトリから始めます。ここでは Markdown と TypeScript にまたがる `user.status` 規約を追跡してみます。
+仕様書とソースコードがすでにコミットされている Git リポジトリから始めます。ここでは Markdown と TypeScript にまたがる対応箇所を `user.status` タグで紐づけてみます。
 
 `docs/billing.md`:
 
@@ -127,7 +127,7 @@ user.status    docs/billing.md     list       a1b2c3d4
 user.status    src/domain/user.ts  enum_declaration  7f8e9a01
 ```
 
-- `tag` — 論理的な規約 / グループ ID
+- `tag` — 関連箇所をまとめるタグ ID
 - `file` — リポジトリルートからの相対パス
 - `node_kind` — Tree-sitter の生の `node.type`（言語非依存）。グラマーが利用できない場合は `lines:N`
 - `hash` — ノードの正規化テキスト（CRLF → LF、各行末の空白を除去）の SHA-256 先頭 8 文字（小文字 16 進数）
@@ -187,7 +187,7 @@ Tree-sitter の WASM グラマーは以下の順で遅延ロードされます�
 
 ## オンボーディングスキル
 
-[`skills/himo-onboarding/SKILL.md`](skills/himo-onboarding/SKILL.md) を既存リポジトリに配置すると、仕様書とコードを走査して共有コントラクトの初期タグ候補を提案し、`himo link` で `links` をブートストラップできます。
+[`skills/himo-onboarding/SKILL.md`](skills/himo-onboarding/SKILL.md) を既存リポジトリに配置すると、仕様書とコードを走査して関連箇所の初期タグ候補を提案し、`himo link` で `links` をブートストラップできます。
 
 ## リリース
 

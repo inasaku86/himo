@@ -8,7 +8,7 @@ English | [日本語](README.ja.md)
 
 `himo` is a local CLI that keeps spec and source locations in sync without putting tags or comments in Markdown or code.
 
-You record shared contracts in a single sorted `links` file. `himo show` inspects the current linked locations for a tag, a file, or a line. After an edit, `himo check` prints a deterministic candidate list of every related location for tags whose anchors changed.
+You group related locations under a tag in a single sorted `links` file. `himo show` inspects the current linked locations for a tag, a file, or a line. After an edit, `himo check` prints a deterministic candidate list of every related location for tags whose anchors changed.
 
 ## Install
 
@@ -32,7 +32,7 @@ The installer scripts place `himo` in `$CARGO_HOME/bin` (typically `~/.cargo/bin
 
 ## Quickstart
 
-Start from a Git repository whose specs and source are already committed. This example tracks the `user.status` contract in Markdown and TypeScript.
+Start from a Git repository whose specs and source are already committed. This example tracks related locations under the `user.status` tag in Markdown and TypeScript.
 
 `docs/billing.md`:
 
@@ -127,7 +127,7 @@ user.status    docs/billing.md     list       a1b2c3d4
 user.status    src/domain/user.ts  enum_declaration  7f8e9a01
 ```
 
-- `tag` — logical contract / group id
+- `tag` — logical group ID for related locations
 - `file` — repo-relative path
 - `node_kind` — raw Tree-sitter `node.type` (language-agnostic), or `lines:N` when no grammar is available
 - `hash` — first 8 lowercase hex chars of SHA-256 over the node's normalized text (CRLF → LF, trailing spaces trimmed per line)
@@ -187,7 +187,7 @@ Auto-downloaded grammars: Markdown, TypeScript/TSX/JS, Go, Rust, Python, SQL, YA
 
 ## Onboarding skill
 
-Drop [`skills/himo-onboarding/SKILL.md`](skills/himo-onboarding/SKILL.md) into an existing repository. The skill scans specs and code, proposes initial shared contract tags, and bootstraps `links` with `himo link`.
+Drop [`skills/himo-onboarding/SKILL.md`](skills/himo-onboarding/SKILL.md) into an existing repository. The skill scans specs and code, proposes initial tags for related locations, and bootstraps `links` with `himo link`.
 
 ## Release
 
