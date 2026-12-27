@@ -20,7 +20,7 @@ You record shared contracts in a single sorted `links` file. `himo show` inspect
 
 ## Install
 
-Prebuilt binaries for `v0.1.1` are published on [GitHub Releases](https://github.com/inasaku86/himo/releases). Install with:
+Prebuilt binaries for `v0.2.0` are published on [GitHub Releases](https://github.com/inasaku86/himo/releases). Install with:
 
 ```bash
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/inasaku86/himo/releases/latest/download/himo-installer.sh | sh
@@ -202,8 +202,8 @@ Drop [`skills/himo-onboarding/SKILL.md`](skills/himo-onboarding/SKILL.md) into a
 Bump `version` in `Cargo.toml` if needed, merge to `main`, then push a matching tag:
 
 ```bash
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 That tag triggers `.github/workflows/release.yml`, which builds the platform archives and publishes them, plus the shell and PowerShell installers, to the GitHub Release.

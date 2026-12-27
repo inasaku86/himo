@@ -20,7 +20,7 @@
 
 ## インストール
 
-`v0.1.1` のビルド済みバイナリは [GitHub Releases](https://github.com/inasaku86/himo/releases) で公開しています。
+`v0.2.0` のビルド済みバイナリは [GitHub Releases](https://github.com/inasaku86/himo/releases) で公開しています。
 
 ```bash
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/inasaku86/himo/releases/latest/download/himo-installer.sh | sh
@@ -202,8 +202,8 @@ Tree-sitter の WASM グラマーは以下の順で遅延ロードされます�
 必要に応じて `Cargo.toml` の `version` を更新して `main` にマージし、対応するタグをプッシュします。
 
 ```bash
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 タグをプッシュすると `.github/workflows/release.yml` が起動し、各プラットフォーム向けアーカイブとシェル / PowerShell 用インストーラをビルドして GitHub Release に公開します。
