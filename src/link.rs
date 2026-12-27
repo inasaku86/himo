@@ -1,0 +1,223 @@
+use crate::fallback;
+use crate::git::{self, repo_root};
+use crate::grammar::language_for_path;
+use crate::links::{self, LinkRecord};
+use crate::parse::{enclosing_hits, find_kind_hash, format_range, ParseSession};
+use anyhow::{anyhow, bail, Context, Result};
+use std::io::{self, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+
+pub fn run(tag: &str, target: &str, kind: Option<&str>, lines: Option<usize>) -> Result<()> {
+    if tag.trim().is_empty() {
+        bail!("tag must not be empty");
+    }
+    if kind.is_some() && lines.is_some() {
+        bail!("pass only one of --kind or --lines");
+    }
+    let repo = repo_root()?;
+    let (file, line) = parse_target(target)?;
+    let rel = repo_relative(&repo, &file)?;
+    let source =
+        git::read_worktree(&repo, &rel)?.ok_or_else(|| anyhow!("file not found: {rel}"))?;
+    let line_count = fallback::normalized_lines(&source).len().max(1);
+    if line == 0 || line > line_count {
+        bail!("{rel}:{line} is outside the file (1-{line_count})");
+    }
+
+    let record = if let Some(n) = lines {
+        link_lines(tag, &rel, &source, line, n)?
+    } else {
+        link_ast_or_fallback(tag, &rel, &source, line, kind)?
+    };
+
+    let path = crate::links_path(&repo);
+    let mut records = links::load_links(&path)?;
+    if records.iter().any(|r| r == &record) {
+        println!("already linked: {}", record.line());
+        return Ok(());
+    }
+    records.push(record.clone());
+    links::write_links(&path, &records)?;
+    println!("linked {}", record.line());
+    Ok(())
+}
+
+fn parse_target(target: &str) -> Result<(String, usize)> {
+    let (file, line) = target
+        .rsplit_once(':')
+        .ok_or_else(|| anyhow!("target must be <file>:<line>, got `{target}`"))?;
+    let line: usize = line
+        .parse()
+        .with_context(|| format!("invalid line number in `{target}`"))?;
+    if file.is_empty() {
+        bail!("target must be <file>:<line>, got `{target}`");
+    }
+    Ok((file.to_string(), line))
+}
+
+fn repo_relative(repo: &Path, file: &str) -> Result<String> {
+    let path = PathBuf::from(file);
+    let abs = if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let abs = abs.canonicalize().unwrap_or(abs);
+    let repo = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let rel = abs
+        .strip_prefix(&repo)
+        .with_context(|| format!("{} is outside the repository", abs.display()))?;
+    Ok(rel.to_string_lossy().replace('\\', "/"))
+}
+
+fn link_lines(tag: &str, file: &str, source: &str, line: usize, n: usize) -> Result<LinkRecord> {
+    if n == 0 {
+        bail!("--lines must be >= 1");
+    }
+    let hash = fallback::hash_window_at(source, line, n)
+        .ok_or_else(|| anyhow!("{file}:{line} does not have {n} lines starting at that line"))?;
+    let count = fallback::count_windows(source, n, &hash);
+    if count != 1 {
+        bail!(
+            "(lines:{n}, {hash}) is not unique in {file} ({count} matches); pick a larger window or a different line"
+        );
+    }
+    Ok(LinkRecord {
+        tag: tag.to_string(),
+        file: file.to_string(),
+        node_kind: format!("lines:{n}"),
+        hash,
+    })
+}
+
+fn link_ast_or_fallback(
+    tag: &str,
+    file: &str,
+    source: &str,
+    line: usize,
+    kind: Option<&str>,
+) -> Result<LinkRecord> {
+    let mut session = ParseSession::new()?;
+    let parsed = session.parse_path(file, source)?;
+    match parsed {
+        Some(parsed) => link_ast(tag, file, &parsed, line, kind),
+        None => {
+            if kind.is_some() {
+                bail!(
+                    "no Tree-sitter grammar available for {file}; use --lines <N> or omit --kind to fall back"
+                );
+            }
+            let n = pick_lines_fallback(file, line)?;
+            link_lines(tag, file, source, line, n)
+        }
+    }
+}
+
+fn link_ast(
+    tag: &str,
+    file: &str,
+    parsed: &crate::parse::ParsedFile,
+    line: usize,
+    kind: Option<&str>,
+) -> Result<LinkRecord> {
+    let hits = enclosing_hits(parsed, line)?;
+    if hits.is_empty() {
+        bail!("no AST nodes enclose {file}:{line}");
+    }
+    let chosen = if let Some(kind) = kind {
+        hits.iter()
+            .find(|h| h.kind == kind)
+            .cloned()
+            .ok_or_else(|| {
+                anyhow!(
+                    "no enclosing `{kind}` node at {file}:{line}; candidates: {}",
+                    hits.iter()
+                        .map(|h| h.kind.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })?
+    } else if io::stdin().is_terminal() {
+        pick_interactive(file, line, &hits)?
+    } else {
+        bail!(
+            "stdin is not a TTY; pass --kind <node_kind> or --lines <N>. candidates: {}",
+            hits.iter()
+                .map(|h| format!("{}:{}", h.kind, format_range(h.start_line, h.end_line)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    };
+
+    let matches = find_kind_hash(parsed, &chosen.kind, &chosen.hash)?;
+    if matches.len() != 1 {
+        bail!(
+            "({}, {}) is not unique in {file} ({} matches)",
+            chosen.kind,
+            chosen.hash,
+            matches.len()
+        );
+    }
+    Ok(LinkRecord {
+        tag: tag.to_string(),
+        file: file.to_string(),
+        node_kind: chosen.kind,
+        hash: chosen.hash,
+    })
+}
+
+fn pick_interactive(
+    file: &str,
+    line: usize,
+    hits: &[crate::parse::NodeHit],
+) -> Result<crate::parse::NodeHit> {
+    println!("Enclosing nodes at {file}:{line}:");
+    for (i, hit) in hits.iter().enumerate() {
+        println!(
+            "  {}) {:<20} lines {}",
+            i + 1,
+            hit.kind,
+            format_range(hit.start_line, hit.end_line)
+        );
+    }
+    print!("Select [1]: ");
+    io::stdout().flush()?;
+    let mut buf = String::new();
+    io::stdin().read_line(&mut buf)?;
+    let trimmed = buf.trim();
+    let idx = if trimmed.is_empty() {
+        1
+    } else {
+        trimmed
+            .parse::<usize>()
+            .with_context(|| format!("invalid selection `{trimmed}`"))?
+    };
+    hits.get(idx.saturating_sub(1))
+        .cloned()
+        .ok_or_else(|| anyhow!("selection {idx} is out of range"))
+}
+
+fn pick_lines_fallback(file: &str, line: usize) -> Result<usize> {
+    let reason = if language_for_path(file).is_some() {
+        "grammar unavailable"
+    } else {
+        "unsupported extension"
+    };
+    if io::stdin().is_terminal() {
+        println!("{file}: {reason}; falling back to lines:N");
+        print!("Window size N starting at line {line} [1]: ");
+        io::stdout().flush()?;
+        let mut buf = String::new();
+        io::stdin().read_line(&mut buf)?;
+        let trimmed = buf.trim();
+        if trimmed.is_empty() {
+            Ok(1)
+        } else {
+            trimmed
+                .parse::<usize>()
+                .with_context(|| format!("invalid N `{trimmed}`"))
+        }
+    } else {
+        bail!("{file}: {reason}; pass --lines <N> to link a sliding window");
+    }
+}
