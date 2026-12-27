@@ -38,7 +38,7 @@ pub fn language_for_path(path: &str) -> Option<&'static str> {
         "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
         "cs" => "c_sharp",
         "php" => "php",
-        "tf" | "tfvars" => "terraform",
+        "tf" | "tfvars" | "hcl" => "terraform",
         "sh" | "bash" => "bash",
         "html" | "htm" => "html",
         "css" => "css",
@@ -81,6 +81,9 @@ pub fn grammar_spec(language: &str) -> GrammarSpec {
         ),
         "toml" => Some(
             "https://github.com/tree-sitter-grammars/tree-sitter-toml/releases/download/v0.7.0/tree-sitter-toml.wasm",
+        ),
+        "terraform" => Some(
+            "https://unpkg.com/tree-sitter-wasm@2.0.2/out/terraform/tree-sitter-terraform.wasm",
         ),
         _ => None,
     };
@@ -252,6 +255,21 @@ mod tests {
         assert_eq!(language_for_path("a.yaml"), Some("yaml"));
         assert_eq!(language_for_path("a.json"), Some("json"));
         assert_eq!(language_for_path("Cargo.toml"), Some("toml"));
+        assert_eq!(language_for_path("infra/main.tf"), Some("terraform"));
+        assert_eq!(language_for_path("infra/prod.tfvars"), Some("terraform"));
+        assert_eq!(language_for_path("nomad/web.hcl"), Some("terraform"));
         assert_eq!(language_for_path("notes.txt"), None);
+    }
+
+    #[test]
+    fn terraform_grammar_has_download_url() {
+        let spec = grammar_spec("terraform");
+        assert_eq!(spec.language, "terraform");
+        assert_eq!(
+            spec.download_url,
+            Some(
+                "https://unpkg.com/tree-sitter-wasm@2.0.2/out/terraform/tree-sitter-terraform.wasm"
+            )
+        );
     }
 }

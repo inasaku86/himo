@@ -509,6 +509,86 @@ fn links_file_is_sorted() {
     assert!(lines[0].starts_with("billing.retry"));
 }
 
+const MAIN_TF: &str = "\
+terraform {
+  required_version = \">= 1.5.0\"
+}
+
+resource \"aws_s3_bucket\" \"logs\" {
+  bucket = \"app-logs\"
+}
+
+variable \"region\" {
+  type    = string
+  default = \"us-east-1\"
+}
+";
+
+#[test]
+fn wasm_terraform_link_check_and_update() {
+    let repo = init_repo();
+    write(repo.path(), "infra/main.tf", MAIN_TF);
+    write(repo.path(), "docs/billing.md", BILLING);
+    commit_all(repo.path(), "init");
+
+    run_ok(
+        repo.path(),
+        &["link", "storage.logs", "infra/main.tf:5", "--kind", "block"],
+    );
+    run_ok(
+        repo.path(),
+        &[
+            "link",
+            "storage.logs",
+            "docs/billing.md:5",
+            "--kind",
+            "list",
+        ],
+    );
+    let links = fs::read_to_string(repo.path().join("links")).unwrap();
+    assert!(links.contains("infra/main.tf"), "{links}");
+    assert!(links.contains("  block  "), "{links}");
+    commit_all(repo.path(), "link");
+
+    write(
+        repo.path(),
+        "infra/main.tf",
+        "\
+terraform {
+  required_version = \">= 1.5.0\"
+}
+
+resource \"aws_s3_bucket\" \"logs\" {
+  bucket = \"app-logs-v2\"
+}
+
+variable \"region\" {
+  type    = string
+  default = \"us-east-1\"
+}
+",
+    );
+
+    let check_before = run_ok(repo.path(), &["check"]);
+    assert!(check_before.contains("[storage.logs]"), "{check_before}");
+    assert!(check_before.contains("infra/main.tf"), "{check_before}");
+    assert!(check_before.contains("変更あり"), "{check_before}");
+    assert!(check_before.contains("docs/billing.md:"), "{check_before}");
+
+    let before = fs::read_to_string(repo.path().join("links")).unwrap();
+    let update_out = run_ok(repo.path(), &["update"]);
+    assert!(update_out.contains("updated"), "{update_out}");
+    let after = fs::read_to_string(repo.path().join("links")).unwrap();
+    assert_ne!(before, after);
+    assert!(after.contains("  block  "), "{after}");
+
+    let check_after = run_ok(repo.path(), &["check"]);
+    assert!(
+        check_after.trim().is_empty(),
+        "expected clean check after terraform update, got:\n{check_after}"
+    );
+}
+
 #[test]
 fn wasm_typescript_enum_kind_is_raw_node_type() {
     let repo = init_repo();
