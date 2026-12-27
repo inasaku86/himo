@@ -1,6 +1,6 @@
 [package]
 name = "himo"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "AST-anchored spec-link CLI: track related spec and code locations without polluting source files"
 license = "MIT"
