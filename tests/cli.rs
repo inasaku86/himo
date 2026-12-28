@@ -1858,3 +1858,257 @@ fn check_verbose_uncommitted_file_prints_unclaimed_candidates() {
         "default check must stay a flat list:\n{default}"
     );
 }
+
+const GO_CONSTS: &str = "\
+package websocket
+
+const (
+	TypeScheduledGame = \"scheduled_game\"
+	TypeChat          = \"chat\"
+	TypePing          = \"ping\"
+)
+";
+
+const YAML_DOC: &str = "\
+alpha: same
+beta: same
+gamma: same
+";
+
+#[test]
+fn staged_git_mv_is_caught_by_check_and_followed_by_update() {
+    let repo = init_repo();
+    write(repo.path(), "docs/billing.md", BILLING);
+    write(repo.path(), "docs/screen.md", SCREEN);
+    commit_all(repo.path(), "init");
+    link_kind(repo.path(), "user.status", "docs/billing.md:5", "list");
+    link_kind(repo.path(), "user.status", "docs/screen.md:3", "list");
+    commit_all(repo.path(), "link");
+
+    git(
+        repo.path(),
+        &["mv", "docs/billing.md", "docs/billing-renamed.md"],
+    );
+
+    let out = run_check_drift(repo.path(), &["check"]);
+    assert!(out.contains("[user.status]"), "{out}");
+    assert!(out.contains("docs/billing.md"), "{out}");
+    assert!(
+        out.contains("changed (renamed to docs/billing-renamed.md)"),
+        "{out}"
+    );
+    assert!(out.contains("docs/screen.md:"), "{out}");
+    assert!(out.contains("  unchanged"), "{out}");
+
+    let update_out = run_ok(repo.path(), &["update"]);
+    assert!(update_out.contains("updated"), "{update_out}");
+    let links = read_links(repo.path());
+    assert!(
+        links.contains("user.status  docs/billing-renamed.md  list  "),
+        "{links}"
+    );
+    assert!(!links.contains("user.status  docs/billing.md  "), "{links}");
+
+    run_check_clean(repo.path(), &["check"]);
+}
+
+#[test]
+fn committed_git_mv_is_caught_and_updated() {
+    let repo = init_repo();
+    write(repo.path(), "docs/billing.md", BILLING);
+    commit_all(repo.path(), "init");
+    link_kind(repo.path(), "user.status", "docs/billing.md:5", "list");
+    commit_all(repo.path(), "link");
+
+    git(
+        repo.path(),
+        &["mv", "docs/billing.md", "docs/billing-renamed.md"],
+    );
+    commit_all(repo.path(), "rename");
+
+    let out = run_check_drift(repo.path(), &["check"]);
+    assert!(out.contains("docs/billing.md"), "{out}");
+    assert!(
+        out.contains("changed (renamed to docs/billing-renamed.md)"),
+        "{out}"
+    );
+
+    run_ok(repo.path(), &["update"]);
+    let links = read_links(repo.path());
+    assert!(
+        links.contains("user.status  docs/billing-renamed.md  list  "),
+        "{links}"
+    );
+    run_check_clean(repo.path(), &["check", "--all"]);
+}
+
+#[test]
+fn committed_edit_check_all_verbose_keeps_lines_and_snippets() {
+    let repo = init_repo();
+    write(repo.path(), "docs/billing.md", BILLING);
+    write(repo.path(), "src/domain/user.ts", USER_TS);
+    commit_all(repo.path(), "init");
+    link_kind(repo.path(), "user.status", "docs/billing.md:5", "list");
+    link_kind(
+        repo.path(),
+        "user.status",
+        "src/domain/user.ts:1",
+        "enum_declaration",
+    );
+    commit_all(repo.path(), "link");
+
+    write(repo.path(), "docs/billing.md", BILLING_PENDING);
+    commit_all(repo.path(), "edit");
+
+    run_check_clean(repo.path(), &["check"]);
+
+    let plain = run_check_drift(repo.path(), &["check", "--all"]);
+    assert!(plain.contains("docs/billing.md:4-7"), "{plain}");
+    assert!(plain.contains("  changed"), "{plain}");
+    assert!(
+        !plain.contains("before:") && !plain.contains("after:"),
+        "{plain}"
+    );
+
+    let verbose = run_check_drift(repo.path(), &["check", "--all", "-v"]);
+    assert!(verbose.contains("docs/billing.md:4-7"), "{verbose}");
+    assert!(verbose.contains("  changed"), "{verbose}");
+    assert!(verbose.contains("    before:"), "{verbose}");
+    assert!(verbose.contains("    after:"), "{verbose}");
+    assert!(verbose.contains("- active"), "{verbose}");
+    assert!(verbose.contains("- inactive"), "{verbose}");
+    assert!(verbose.contains("- pending"), "{verbose}");
+    assert!(
+        verbose.contains("src/domain/user.ts:1-4  unchanged"),
+        "{verbose}"
+    );
+}
+
+#[test]
+fn unlink_line_refuses_nested_and_enclosing_anchors_without_kind() {
+    let repo = init_repo();
+    write(repo.path(), "src/message_types.go", GO_CONSTS);
+    commit_all(repo.path(), "init");
+    link_kind(
+        repo.path(),
+        "ws.types",
+        "src/message_types.go:4",
+        "const_spec",
+    );
+    link_kind(
+        repo.path(),
+        "ws.types",
+        "src/message_types.go:3",
+        "const_declaration",
+    );
+    commit_all(repo.path(), "link");
+    let before = read_links(repo.path());
+
+    let output = run(
+        repo.path(),
+        &["unlink", "ws.types", "src/message_types.go:4"],
+    );
+    assert!(!output.status.success(), "expected unlink to refuse");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("multiple `ws.types` links cover"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("const_spec"), "{stderr}");
+    assert!(stderr.contains("const_declaration"), "{stderr}");
+    assert!(stderr.contains("--kind"), "{stderr}");
+    assert!(stderr.contains("src/message_types.go"), "{stderr}");
+    assert_eq!(read_links(repo.path()), before);
+
+    let out = run_ok(
+        repo.path(),
+        &[
+            "unlink",
+            "ws.types",
+            "src/message_types.go:4",
+            "--kind",
+            "const_spec",
+        ],
+    );
+    assert!(out.contains("unlinked 1 link(s)"), "{out}");
+    let after = read_links(repo.path());
+    assert!(!after.contains("  const_spec  "), "{after}");
+    assert!(after.contains("  const_declaration  "), "{after}");
+}
+
+#[test]
+fn non_tty_link_candidates_are_deduped_and_labeled() {
+    let repo = init_repo();
+    write(repo.path(), "docs/async.yaml", YAML_DOC);
+    commit_all(repo.path(), "init");
+
+    let output = run(repo.path(), &["link", "dup.alpha", "docs/async.yaml:1"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("stdin is not a TTY"), "{stderr}");
+    assert!(
+        stderr.contains("[unique]") || stderr.contains("matches]"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("[unique]") && stderr.contains("matches]"),
+        "expected both unique and colliding candidate labels:\n{stderr}"
+    );
+
+    let candidate_lines: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.contains('[') && line.contains(':'))
+        .collect();
+    assert!(
+        !candidate_lines.is_empty(),
+        "expected candidate lines:\n{stderr}"
+    );
+    let mut seen = std::collections::BTreeSet::new();
+    for line in &candidate_lines {
+        let key = line.split('[').next().unwrap().trim().to_string();
+        assert!(
+            seen.insert(key.clone()),
+            "duplicate candidate `{key}` in:\n{stderr}"
+        );
+    }
+    assert!(
+        candidate_lines.iter().any(|line| line.contains("[unique]")),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn check_verbose_clean_run_prints_summary_plain_check_stays_silent() {
+    let repo = init_repo();
+    write(repo.path(), "docs/billing.md", BILLING);
+    write(repo.path(), "src/domain/user.ts", USER_TS);
+    commit_all(repo.path(), "init");
+    link_kind(repo.path(), "user.status", "docs/billing.md:5", "list");
+    link_kind(
+        repo.path(),
+        "user.status",
+        "src/domain/user.ts:1",
+        "enum_declaration",
+    );
+    commit_all(repo.path(), "link");
+
+    run_check_clean(repo.path(), &["check"]);
+    run_check_clean(repo.path(), &["check", "--all"]);
+
+    let verbose = run(repo.path(), &["check", "-v"]);
+    assert_eq!(verbose.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&verbose.stdout);
+    assert_eq!(
+        stdout.trim(),
+        "checked 2 anchor(s) across 1 tag(s): all unchanged"
+    );
+    assert!(verbose.stderr.is_empty());
+
+    let all_verbose = run(repo.path(), &["check", "--all", "--diff"]);
+    assert_eq!(all_verbose.status.code(), Some(0));
+    let all_stdout = String::from_utf8_lossy(&all_verbose.stdout);
+    assert_eq!(
+        all_stdout.trim(),
+        "checked 2 anchor(s) across 1 tag(s): all unchanged"
+    );
+}

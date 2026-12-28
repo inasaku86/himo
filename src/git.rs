@@ -1,4 +1,5 @@
 use anyhow::{anyhow, bail, Context, Result};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -54,8 +55,13 @@ pub fn head_exists(repo: &Path) -> Result<bool> {
 pub fn changed_files(repo: &Path, base: Option<&str>) -> Result<Vec<String>> {
     let mut files = match base {
         // An explicit `--base <ref>` must still fail when that ref is missing.
-        Some(spec) => git_paths(&git(repo, &["diff", "--name-only", spec])?),
-        None if head_exists(repo)? => git_paths(&git(repo, &["diff", "--name-only", "HEAD"])?),
+        // `--no-renames` lists both sides of a `git mv`, so a linked old path
+        // still shows up as changed.
+        Some(spec) => git_paths(&git(repo, &["diff", "--no-renames", "--name-only", spec])?),
+        None if head_exists(repo)? => git_paths(&git(
+            repo,
+            &["diff", "--no-renames", "--name-only", "HEAD"],
+        )?),
         None => {
             // Unborn HEAD: `git diff HEAD` fails, and staged paths are absent
             // from `ls-files --others`. Treat every indexed path as changed.
@@ -78,24 +84,193 @@ pub fn show_head(repo: &Path, file: &str) -> Result<Option<String>> {
     if !head_exists(repo)? {
         return Ok(None);
     }
+    show_blob(repo, "HEAD", file)
+}
+
+pub fn show_blob(repo: &Path, rev: &str, file: &str) -> Result<Option<String>> {
+    git_optional(repo, &["show", &format!("{rev}:{file}")])
+}
+
+pub fn diff_file(repo: &Path, file: &str) -> Result<String> {
+    diff_from(repo, None, file)
+}
+
+/// Diff `file` from `rev` (or `HEAD` / the empty tree) to the worktree.
+pub fn diff_from(repo: &Path, rev: Option<&str>, file: &str) -> Result<String> {
+    let spec = match rev {
+        Some(spec) => spec.to_string(),
+        None if head_exists(repo)? => "HEAD".to_string(),
+        None => EMPTY_TREE.to_string(),
+    };
+    git(repo, &["diff", "-U0", &spec, "--", file])
+}
+
+/// Unified diff between two in-memory texts, used when a rename moved the
+/// baseline blob onto a different worktree path.
+pub fn diff_texts(old: &str, new: &str) -> Result<String> {
+    let dir = std::env::temp_dir();
+    let stamp = format!(
+        "himo-diff-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let old_path = dir.join(format!("{stamp}-old"));
+    let new_path = dir.join(format!("{stamp}-new"));
+    std::fs::write(&old_path, old).with_context(|| format!("write {}", old_path.display()))?;
+    std::fs::write(&new_path, new).with_context(|| format!("write {}", new_path.display()))?;
     let output = Command::new("git")
-        .args(["show", &format!("HEAD:{file}")])
+        .args([
+            "diff",
+            "--no-index",
+            "--no-renames",
+            "-U0",
+            "--",
+            old_path.to_str().unwrap_or("old"),
+            new_path.to_str().unwrap_or("new"),
+        ])
+        .output()
+        .context("run git diff --no-index")?;
+    let _ = std::fs::remove_file(&old_path);
+    let _ = std::fs::remove_file(&new_path);
+    // `--no-index` exits 1 when the files differ.
+    if output.status.success() || output.status.code() == Some(1) {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+    bail!(
+        "git diff --no-index failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+}
+
+pub fn recent_commits(repo: &Path, file: &str, limit: usize) -> Result<Vec<String>> {
+    let n = limit.to_string();
+    let mut commits = git_optional(repo, &["log", "-n", &n, "--format=%H", "--", file])?
+        .map(|out| git_paths(&out))
+        .unwrap_or_default();
+    if commits.is_empty() {
+        commits = git_optional(
+            repo,
+            &["log", "-n", &n, "--follow", "--format=%H", "--", file],
+        )?
+        .map(|out| git_paths(&out))
+        .unwrap_or_default();
+    }
+    Ok(commits)
+}
+
+/// Map of `old_path -> new_path` for Git renames in the worktree, index, and
+/// recent history. Destinations are followed through rename chains.
+pub fn rename_map(repo: &Path, base: Option<&str>) -> Result<HashMap<String, String>> {
+    let mut pairs = Vec::new();
+    if head_exists(repo)? {
+        if let Some(spec) = base {
+            pairs.extend(name_status_renames(
+                repo,
+                &["diff", "--name-status", "-M", spec],
+            )?);
+            pairs.extend(name_status_renames(
+                repo,
+                &["diff", "--name-status", "-M", spec, "HEAD"],
+            )?);
+        } else {
+            pairs.extend(name_status_renames(
+                repo,
+                &["diff", "--name-status", "-M", "HEAD"],
+            )?);
+        }
+        pairs.extend(history_renames(repo)?);
+    }
+    Ok(follow_rename_chains(pairs))
+}
+
+pub fn resolve_rename<'a>(map: &'a HashMap<String, String>, path: &str) -> Option<&'a str> {
+    map.get(path).map(String::as_str)
+}
+
+fn name_status_renames(repo: &Path, args: &[&str]) -> Result<Vec<(String, String)>> {
+    Ok(parse_name_status_renames(
+        &git_optional(repo, args)?.unwrap_or_default(),
+    ))
+}
+
+fn history_renames(repo: &Path) -> Result<Vec<(String, String)>> {
+    Ok(parse_name_status_renames(
+        &git_optional(
+            repo,
+            &[
+                "log",
+                "-n",
+                "50",
+                "--name-status",
+                "-M",
+                "--diff-filter=R",
+                "--pretty=format:",
+            ],
+        )?
+        .unwrap_or_default(),
+    ))
+}
+
+fn parse_name_status_renames(out: &str) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    for line in out.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split('\t');
+        let status = parts.next().unwrap_or("");
+        if !status.starts_with('R') {
+            continue;
+        }
+        let Some(old) = parts.next() else {
+            continue;
+        };
+        let Some(new) = parts.next() else {
+            continue;
+        };
+        pairs.push((old.replace('\\', "/"), new.replace('\\', "/")));
+    }
+    pairs
+}
+
+fn follow_rename_chains(pairs: Vec<(String, String)>) -> HashMap<String, String> {
+    let mut direct = HashMap::new();
+    // Newest rename wins for a given source path; `git log` emits newest first
+    // and worktree diffs are collected before history.
+    for (old, new) in pairs {
+        direct.entry(old).or_insert(new);
+    }
+    let mut resolved = HashMap::new();
+    for start in direct.keys().cloned().collect::<Vec<_>>() {
+        let mut current = start.clone();
+        let mut seen = HashSet::new();
+        while let Some(next) = direct.get(&current) {
+            if !seen.insert(current.clone()) {
+                break;
+            }
+            current = next.clone();
+        }
+        if current != start {
+            resolved.insert(start, current);
+        }
+    }
+    resolved
+}
+
+fn git_optional(repo: &Path, args: &[&str]) -> Result<Option<String>> {
+    let output = Command::new("git")
+        .args(args)
         .current_dir(repo)
         .output()
-        .with_context(|| format!("git show HEAD:{file}"))?;
+        .with_context(|| format!("run git {}", args.join(" ")))?;
     if !output.status.success() {
         return Ok(None);
     }
     Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()))
-}
-
-pub fn diff_file(repo: &Path, file: &str) -> Result<String> {
-    let spec = if head_exists(repo)? {
-        "HEAD"
-    } else {
-        EMPTY_TREE
-    };
-    git(repo, &["diff", "-U0", spec, "--", file])
 }
 
 #[derive(Clone, Debug)]
@@ -310,5 +485,28 @@ mod tests {
         let hunks = parse_hunks("@@ -5,2 +5,0 @@\n");
         assert_eq!(map_line(5, &hunks), None);
         assert_eq!(map_line(7, &hunks), Some(5));
+    }
+
+    #[test]
+    fn parses_rename_name_status_lines() {
+        let pairs =
+            parse_name_status_renames("R100\told.ts\tnew.ts\nM\tkeep.ts\nR087\ta.md\tb.md\n");
+        assert_eq!(
+            pairs,
+            vec![
+                ("old.ts".into(), "new.ts".into()),
+                ("a.md".into(), "b.md".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn follows_rename_chains() {
+        let map = follow_rename_chains(vec![
+            ("b.ts".into(), "c.ts".into()),
+            ("a.ts".into(), "b.ts".into()),
+        ]);
+        assert_eq!(map.get("a.ts").map(String::as_str), Some("c.ts"));
+        assert_eq!(map.get("b.ts").map(String::as_str), Some("c.ts"));
     }
 }

@@ -3,7 +3,8 @@ use crate::git::{self, repo_relative, repo_root};
 use crate::grammar::language_for_path;
 use crate::links::{self, LinkRecord};
 use crate::parse::{
-    enclosing_hits, find_kind_hash, format_range, NodeHit, ParseSession, ParsedFile,
+    enclosing_hits, find_kind_hash, format_range, kind_hash_matches, NodeHit, ParseSession,
+    ParsedFile,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use std::io::{self, IsTerminal, Write};
@@ -120,16 +121,16 @@ fn link_ast(
             .cloned()
             .ok_or_else(|| {
                 anyhow!(
-                    "no enclosing `{kind}` node at {file}:{line}; candidates: {}",
-                    join_kinds(&hits)
+                    "no enclosing `{kind}` node at {file}:{line}; candidates:\n{}",
+                    format_candidates(parsed, &hits).unwrap_or_else(|_| join_kinds(&hits))
                 )
             })?
     } else if io::stdin().is_terminal() {
-        pick_interactive(file, line, &hits)?
+        pick_interactive(file, line, parsed, &hits)?
     } else {
         bail!(
-            "stdin is not a TTY; pass --kind <node_kind> or --lines <N>. candidates: {}",
-            join_kind_ranges(&hits)
+            "stdin is not a TTY; pass --kind <node_kind> or --lines <N>. candidates:\n{}",
+            format_candidates(parsed, &hits)?
         );
     };
 
@@ -164,6 +165,32 @@ pub(crate) fn join_kind_ranges(hits: &[NodeHit]) -> String {
         .join(", ")
 }
 
+pub(crate) fn format_candidates(parsed: &ParsedFile, hits: &[NodeHit]) -> Result<String> {
+    let mut rows = Vec::new();
+    for hit in hits {
+        let matches = kind_hash_matches(parsed, hit)?;
+        let uniqueness = if matches == 1 {
+            "[unique]".to_string()
+        } else {
+            format!("[{matches} matches]")
+        };
+        rows.push((
+            matches != 1,
+            format!(
+                "  {}:{}  {uniqueness}",
+                hit.kind,
+                format_range(hit.start_line, hit.end_line)
+            ),
+        ));
+    }
+    rows.sort_by_key(|(not_unique, _)| *not_unique);
+    Ok(rows
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
 fn read_tty_line(prompt: &str) -> Result<String> {
     print!("{prompt}");
     io::stdout().flush()?;
@@ -182,11 +209,22 @@ fn parse_usize_or_default(trimmed: &str, default: usize, invalid: &str) -> Resul
     }
 }
 
-fn pick_interactive(file: &str, line: usize, hits: &[NodeHit]) -> Result<NodeHit> {
+fn pick_interactive(
+    file: &str,
+    line: usize,
+    parsed: &ParsedFile,
+    hits: &[NodeHit],
+) -> Result<NodeHit> {
     println!("Enclosing nodes at {file}:{line}:");
     for (i, hit) in hits.iter().enumerate() {
+        let matches = kind_hash_matches(parsed, hit).unwrap_or(0);
+        let uniqueness = if matches == 1 {
+            "[unique]".to_string()
+        } else {
+            format!("[{matches} matches]")
+        };
         println!(
-            "  {}) {:<20} lines {}",
+            "  {}) {:<20} lines {}  {uniqueness}",
             i + 1,
             hit.kind,
             format_range(hit.start_line, hit.end_line)
