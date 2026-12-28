@@ -30,29 +30,54 @@ pub fn repo_root() -> Result<PathBuf> {
     Ok(PathBuf::from(root))
 }
 
-pub fn changed_files(repo: &Path, base: Option<&str>) -> Result<Vec<String>> {
-    let spec = base.unwrap_or("HEAD");
-    let out = git(repo, &["diff", "--name-only", spec])?;
-    let mut files: Vec<String> = out
-        .lines()
+/// Git's well-known empty tree. Used as the diff base on an unborn branch.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+fn git_paths(out: &str) -> Vec<String> {
+    out.lines()
         .map(|l| l.trim().replace('\\', "/"))
         .filter(|l| !l.is_empty())
-        .collect();
+        .collect()
+}
+
+/// True when `HEAD` resolves to a commit. False on a freshly `git init`'d
+/// repository whose current branch is still unborn.
+pub fn head_exists(repo: &Path) -> Result<bool> {
+    let output = Command::new("git")
+        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+        .current_dir(repo)
+        .output()
+        .context("run git rev-parse --verify --quiet HEAD")?;
+    Ok(output.status.success())
+}
+
+pub fn changed_files(repo: &Path, base: Option<&str>) -> Result<Vec<String>> {
+    let mut files = match base {
+        // An explicit `--base <ref>` must still fail when that ref is missing.
+        Some(spec) => git_paths(&git(repo, &["diff", "--name-only", spec])?),
+        None if head_exists(repo)? => git_paths(&git(repo, &["diff", "--name-only", "HEAD"])?),
+        None => {
+            // Unborn HEAD: `git diff HEAD` fails, and staged paths are absent
+            // from `ls-files --others`. Treat every indexed path as changed.
+            git_paths(&git(repo, &["ls-files"])?)
+        }
+    };
     // `git diff` ignores untracked files; include them so `himo check` sees
     // linked files that were never added, or were added after the last commit.
-    let untracked = git(repo, &["ls-files", "--others", "--exclude-standard"])?;
-    files.extend(
-        untracked
-            .lines()
-            .map(|l| l.trim().replace('\\', "/"))
-            .filter(|l| !l.is_empty()),
-    );
+    files.extend(git_paths(&git(
+        repo,
+        &["ls-files", "--others", "--exclude-standard"],
+    )?));
     files.sort();
     files.dedup();
     Ok(files)
 }
 
 pub fn show_head(repo: &Path, file: &str) -> Result<Option<String>> {
+    // Unborn HEAD has no committed blobs; callers treat this as "not in HEAD".
+    if !head_exists(repo)? {
+        return Ok(None);
+    }
     let output = Command::new("git")
         .args(["show", &format!("HEAD:{file}")])
         .current_dir(repo)
@@ -65,7 +90,12 @@ pub fn show_head(repo: &Path, file: &str) -> Result<Option<String>> {
 }
 
 pub fn diff_file(repo: &Path, file: &str) -> Result<String> {
-    git(repo, &["diff", "-U0", "HEAD", "--", file])
+    let spec = if head_exists(repo)? {
+        "HEAD"
+    } else {
+        EMPTY_TREE
+    };
+    git(repo, &["diff", "-U0", spec, "--", file])
 }
 
 #[derive(Clone, Debug)]
