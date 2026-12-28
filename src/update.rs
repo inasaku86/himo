@@ -5,9 +5,12 @@ use crate::git::{
     repo_root, show_head,
 };
 use crate::links::{self, LinkRecord};
-use crate::parse::{all_named_hits, find_kind_hash, NodeHit, ParseSession};
+use crate::parse::{
+    all_named_hits, find_kind_hash, format_range, hit_preview, NodeHit, ParseSession, ParsedFile,
+};
 use anyhow::Result;
 use std::collections::BTreeSet;
+use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 
 pub fn run(tags: &[String]) -> Result<()> {
@@ -45,7 +48,7 @@ pub fn run(tags: &[String]) -> Result<()> {
     let mut updated = 0usize;
 
     for file in files {
-        updated += update_file(&repo, &file, &selected, &mut next, &mut manual)?;
+        updated += update_file(&repo, &file, &selected, &records, &mut next, &mut manual)?;
     }
 
     if updated > 0 {
@@ -66,11 +69,12 @@ pub fn run(tags: &[String]) -> Result<()> {
 fn update_file(
     repo: &Path,
     file: &str,
-    records: &[LinkRecord],
+    selected: &[LinkRecord],
+    all_records: &[LinkRecord],
     next: &mut [LinkRecord],
     manual: &mut Vec<String>,
 ) -> Result<usize> {
-    let recs: Vec<&LinkRecord> = records.iter().filter(|r| r.file == file).collect();
+    let recs: Vec<&LinkRecord> = selected.iter().filter(|r| r.file == file).collect();
     let Some(worktree) = read_worktree(repo, file)? else {
         for rec in recs {
             manual.push(format!(
@@ -83,6 +87,7 @@ fn update_file(
 
     let mut session = ParseSession::new()?;
     let parsed_now = session.parse_path(file, &worktree)?;
+    let claimed = claimed_unmodified(all_records, file, &worktree, parsed_now.as_ref())?;
     let mut changed = Vec::new();
     for rec in recs {
         match locate_record(rec, &worktree, parsed_now.as_ref())? {
@@ -98,7 +103,7 @@ fn update_file(
     }
 
     let Some(head_src) = show_head(repo, file)? else {
-        return update_without_head(parsed_now.as_ref(), &changed, next, manual);
+        return update_without_head(parsed_now.as_ref(), &changed, &claimed, next, manual);
     };
 
     let hunks = parse_hunks(&diff_file(repo, file)?);
@@ -115,15 +120,37 @@ fn update_file(
             &hunks,
         ) {
             Ok(new_rec) => {
-                if let Some(slot) = next.iter_mut().find(|r| *r == rec) {
-                    *slot = new_rec;
+                if replace_record(next, rec, new_rec) {
                     updated += 1;
                 }
             }
-            Err(msg) => manual.push(msg),
+            Err(msg) => match resolve_unclaimed_candidate(
+                rec,
+                parsed_head.as_ref(),
+                parsed_now.as_ref(),
+                &claimed,
+                false,
+            ) {
+                Ok(Some(new_rec)) => {
+                    if replace_record(next, rec, new_rec) {
+                        updated += 1;
+                    }
+                }
+                Ok(None) => manual.push(msg),
+                Err(candidate_msg) => manual.push(candidate_msg),
+            },
         }
     }
     Ok(updated)
+}
+
+fn replace_record(next: &mut [LinkRecord], old: &LinkRecord, new_rec: LinkRecord) -> bool {
+    if let Some(slot) = next.iter_mut().find(|r| *r == old) {
+        *slot = new_rec;
+        true
+    } else {
+        false
+    }
 }
 
 fn ambiguous_manual_message(rec: &LinkRecord, spans: &[(usize, usize)]) -> String {
@@ -138,18 +165,54 @@ fn ambiguous_manual_message(rec: &LinkRecord, spans: &[(usize, usize)]) -> Strin
     )
 }
 
+fn claimed_unmodified(
+    records: &[LinkRecord],
+    file: &str,
+    worktree: &str,
+    parsed_now: Option<&ParsedFile>,
+) -> Result<Vec<LinkRecord>> {
+    let mut claimed = Vec::new();
+    for rec in records.iter().filter(|r| r.file == file) {
+        if matches!(
+            locate_record(rec, worktree, parsed_now)?,
+            AnchorStatus::Unmodified { .. }
+        ) {
+            claimed.push(rec.clone());
+        }
+    }
+    Ok(claimed)
+}
+
+fn hit_is_claimed(hit: &NodeHit, claimed: &[LinkRecord]) -> bool {
+    claimed
+        .iter()
+        .any(|rec| rec.node_kind == hit.kind && rec.hash == hit.hash)
+}
+
+fn unclaimed_same_kind(
+    parsed_now: &ParsedFile,
+    kind: &str,
+    claimed: &[LinkRecord],
+) -> Result<Vec<NodeHit>, String> {
+    let hits = all_named_hits(parsed_now).map_err(|e| e.to_string())?;
+    Ok(hits
+        .into_iter()
+        .filter(|hit| hit.kind == kind && !hit_is_claimed(hit, claimed))
+        .collect())
+}
+
 fn update_without_head(
-    parsed_now: Option<&crate::parse::ParsedFile>,
+    parsed_now: Option<&ParsedFile>,
     changed: &[&LinkRecord],
+    claimed: &[LinkRecord],
     next: &mut [LinkRecord],
     manual: &mut Vec<String>,
 ) -> Result<usize> {
     let mut updated = 0usize;
     for rec in changed {
-        match refresh_without_head(rec, parsed_now) {
+        match refresh_without_head(rec, parsed_now, claimed) {
             Ok(new_rec) => {
-                if let Some(slot) = next.iter_mut().find(|r| *r == *rec) {
-                    *slot = new_rec;
+                if replace_record(next, rec, new_rec) {
                     updated += 1;
                 }
             }
@@ -161,7 +224,8 @@ fn update_without_head(
 
 fn refresh_without_head(
     rec: &LinkRecord,
-    parsed_now: Option<&crate::parse::ParsedFile>,
+    parsed_now: Option<&ParsedFile>,
+    claimed: &[LinkRecord],
 ) -> Result<LinkRecord, String> {
     if rec.is_lines_fallback().is_some() {
         return Err(format!(
@@ -175,38 +239,176 @@ fn refresh_without_head(
             rec.file, rec.node_kind, rec.tag
         ));
     };
-    let hits = all_named_hits(parsed_now).map_err(|e| format!("{}: {e}", rec.file))?;
-    let same_kind: Vec<_> = hits
-        .into_iter()
-        .filter(|hit| hit.kind == rec.node_kind)
-        .collect();
-    match same_kind.as_slice() {
-        [hit] => Ok(LinkRecord {
-            tag: rec.tag.clone(),
-            file: rec.file.clone(),
-            node_kind: rec.node_kind.clone(),
-            hash: hit.hash.clone(),
-        }),
-        [] => Err(format!(
-            "{}: file is not in HEAD and no `{}` node was found; re-link `{}` manually",
+    match resolve_unclaimed_candidate(rec, None, Some(parsed_now), claimed, true)? {
+        Some(new_rec) => Ok(new_rec),
+        None => Err(format!(
+            "{}: file is not in HEAD and no unclaimed `{}` node was found; re-link `{}` manually",
             rec.file, rec.node_kind, rec.tag
         )),
-        many => Err(format!(
-            "{}: file is not in HEAD and `{}` is not unique ({} matches); re-link `{}` manually",
+    }
+}
+
+fn resolve_unclaimed_candidate(
+    rec: &LinkRecord,
+    parsed_head: Option<&ParsedFile>,
+    parsed_now: Option<&ParsedFile>,
+    claimed: &[LinkRecord],
+    not_in_head: bool,
+) -> Result<Option<LinkRecord>, String> {
+    if rec.is_lines_fallback().is_some() {
+        return Ok(None);
+    }
+    let Some(parsed_now) = parsed_now else {
+        return Ok(None);
+    };
+    let unclaimed = unclaimed_same_kind(parsed_now, &rec.node_kind, claimed)
+        .map_err(|e| format!("{}: {e}", rec.file))?;
+    match unclaimed.as_slice() {
+        [hit] => {
+            let matches = find_kind_hash(parsed_now, &hit.kind, &hit.hash)
+                .map_err(|e| format!("{}: {e}", rec.file))?;
+            if matches.len() != 1 {
+                return Err(format!(
+                    "{}: updated ({}, {}) is not unique ({} matches); re-link `{}` manually",
+                    rec.file,
+                    hit.kind,
+                    hit.hash,
+                    matches.len(),
+                    rec.tag
+                ));
+            }
+            Ok(Some(LinkRecord {
+                tag: rec.tag.clone(),
+                file: rec.file.clone(),
+                node_kind: rec.node_kind.clone(),
+                hash: hit.hash.clone(),
+            }))
+        }
+        [] => Ok(None),
+        many => {
+            if io::stdin().is_terminal() && io::stdout().is_terminal() {
+                match pick_candidate_interactive(rec, parsed_head, parsed_now, many) {
+                    Ok(Some(hit)) => Ok(Some(LinkRecord {
+                        tag: rec.tag.clone(),
+                        file: rec.file.clone(),
+                        node_kind: rec.node_kind.clone(),
+                        hash: hit.hash,
+                    })),
+                    Ok(None) => Err(candidate_manual_message(rec, parsed_now, many, not_in_head)),
+                    Err(err) => Err(format!("{}: {err}", rec.file)),
+                }
+            } else {
+                Err(candidate_manual_message(rec, parsed_now, many, not_in_head))
+            }
+        }
+    }
+}
+
+fn candidate_manual_message(
+    rec: &LinkRecord,
+    parsed_now: &ParsedFile,
+    candidates: &[NodeHit],
+    not_in_head: bool,
+) -> String {
+    let mut msg = if not_in_head {
+        format!(
+            "{}: file is not in HEAD and `{}` is not unique ({} unclaimed matches); re-link `{}` with `himo relink {} {}:<line>`",
             rec.file,
             rec.node_kind,
-            many.len(),
-            rec.tag
-        )),
+            candidates.len(),
+            rec.tag,
+            rec.tag,
+            rec.file
+        )
+    } else {
+        format!(
+            "{}: multiple unclaimed `{}` candidates for `{}`; re-link with `himo relink {} {}:<line>`",
+            rec.file, rec.node_kind, rec.tag, rec.tag, rec.file
+        )
+    };
+    msg.push('\n');
+    msg.push_str(&format_candidate_lines(&rec.file, parsed_now, candidates));
+    msg
+}
+
+fn format_candidate_lines(file: &str, parsed_now: &ParsedFile, candidates: &[NodeHit]) -> String {
+    candidates
+        .iter()
+        .enumerate()
+        .map(|(idx, hit)| {
+            format!(
+                "    {}) {}:{}  {}",
+                idx + 1,
+                file,
+                format_range(hit.start_line, hit.end_line),
+                hit_preview(parsed_now, hit)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn pick_candidate_interactive(
+    rec: &LinkRecord,
+    parsed_head: Option<&ParsedFile>,
+    parsed_now: &ParsedFile,
+    candidates: &[NodeHit],
+) -> Result<Option<NodeHit>> {
+    println!(
+        "{}: `{}` ({}) changed; pick a replacement for `{}`:",
+        rec.file, rec.node_kind, rec.hash, rec.tag
+    );
+    if let Some(preview) = old_head_preview(rec, parsed_head) {
+        println!("  old: {preview}");
     }
+    for (idx, hit) in candidates.iter().enumerate() {
+        println!(
+            "  {}) {}  {}",
+            idx + 1,
+            format_range(hit.start_line, hit.end_line),
+            hit_preview(parsed_now, hit)
+        );
+    }
+    print!("Select [0 to skip]: ");
+    io::stdout().flush()?;
+    let mut buf = String::new();
+    io::stdin().read_line(&mut buf)?;
+    let trimmed = buf.trim();
+    if trimmed.is_empty() || trimmed == "0" {
+        return Ok(None);
+    }
+    let idx: usize = trimmed
+        .parse()
+        .map_err(|_| anyhow::anyhow!("invalid selection `{trimmed}`"))?;
+    let Some(hit) = candidates.get(idx.saturating_sub(1)).cloned() else {
+        anyhow::bail!("selection {idx} is out of range");
+    };
+    let matches = find_kind_hash(parsed_now, &hit.kind, &hit.hash)?;
+    if matches.len() != 1 {
+        anyhow::bail!(
+            "({}, {}) is not unique in {} ({} matches)",
+            hit.kind,
+            hit.hash,
+            rec.file,
+            matches.len()
+        );
+    }
+    Ok(Some(hit))
+}
+
+fn old_head_preview(rec: &LinkRecord, parsed_head: Option<&ParsedFile>) -> Option<String> {
+    let parsed_head = parsed_head?;
+    let hits = find_kind_hash(parsed_head, &rec.node_kind, &rec.hash).ok()?;
+    let old = hits.first()?;
+    Some(hit_preview(parsed_head, old))
 }
 
 fn refresh_record(
     rec: &LinkRecord,
     head_src: &str,
     worktree: &str,
-    parsed_head: Option<&crate::parse::ParsedFile>,
-    parsed_now: Option<&crate::parse::ParsedFile>,
+    parsed_head: Option<&ParsedFile>,
+    parsed_now: Option<&ParsedFile>,
     hunks: &[git::Hunk],
 ) -> Result<LinkRecord, String> {
     if let Some(n) = rec.is_lines_fallback() {

@@ -1,6 +1,6 @@
 ---
 name: himo-onboarding
-description: Scan an existing repository's specs and source, propose shared contract tags, and bootstrap a `links` file with `himo link`.
+description: Scan an existing repository's specs and source, propose shared contract tags, and bootstrap a `links` file with `himo link`. After edits, use `himo check`, `himo update`, and `himo relink`.
 ---
 
 # himo onboarding
@@ -35,7 +35,7 @@ Use this skill when a repository should adopt `himo` for the first time. The goa
      himo link user.status src/domain/user.ts:4 --kind enum_declaration
      ```
 
-   - If you do not know the exact Tree-sitter `--kind` at `<file>:<line>` (for example `block` in Terraform `.tf`), run `himo link <tag> <file>:<line>` without `--kind`. In a non-interactive shell this fails and prints the candidate `node_kind`s at that line (`candidates: block:1-3, ...`); rerun with `--kind`.
+   - If you do not know the exact Tree-sitter `--kind` at `<file>:<line>` (for example `block` in Terraform `.tf`), run `himo link <tag> <file>:<line>` without `--kind`. In a non-interactive shell this fails and prints the candidate `node_kind`s at that line (`candidates: block:1-3, ...`); rerun with `--kind`. The same `--kind` discovery applies to `himo relink` when the inherited kind is missing or not unique.
    - If the extension is unsupported or the grammar is unavailable:
 
      ```bash
@@ -46,11 +46,12 @@ Use this skill when a repository should adopt `himo` for the first time. The goa
 
 4. **Verify**
    - Confirm `links` is sorted 4-column text and contains every proposed tag at least twice when the contract is shared.
-   - Run `himo check --all`. A clean tree should print nothing and exit `0`. Drift or a duplicated anchor exits `1`. Changed anchors include a mapped `<file>:<start>-<end>` range when the file exists in `HEAD`. Ambiguous anchors print every matched range as `<file>:<r1>,<r2>,...` with status `ambiguous`. Use `himo check -v` or `himo check --diff` to inspect before/after snippets for each changed anchor.
-   - After reviewing related locations, run `himo update` or `himo update <tag>` to refresh hashes. If a remap is ambiguous, re-link manually. If a previously unique `(node_kind, hash)` now matches two or more locations, `himo update` leaves `links` unchanged and asks you to re-link that tag on a wider unique node. For a new or untracked file that is not yet in `HEAD`, `himo update` can refresh an AST anchor only when that file contains exactly one node of the recorded `node_kind`; otherwise re-link manually. `lines:N` anchors on files not in `HEAD` always need a manual re-link.
+   - Run `himo check --all`. A clean tree should print nothing and exit `0`. Drift or a duplicated anchor exits `1`. Changed anchors include a mapped `<file>:<start>-<end>` range when the file exists in `HEAD`. Ambiguous anchors print every matched range as `<file>:<r1>,<r2>,...` with status `ambiguous`. Use `himo check -v` or `himo check --diff` to inspect before/after snippets for each changed anchor. On a file that is not in `HEAD`, `-v` also lists unclaimed candidate line ranges and one-line previews.
+   - After reviewing related locations, run `himo update` or `himo update <tag>` to refresh hashes. Nodes already matched as `unchanged` in the same file are treated as claimed, so editing one linked Markdown table row or list item can auto-update when only one unclaimed node of that `node_kind` remains. If several unclaimed candidates remain, non-interactive `himo update` leaves `links` unchanged, prints numbered line ranges with one-line previews, and suggests `himo relink <tag> <file>:<line>`. Use `himo relink` to replace a drifted `(tag, file)` record in one command; omit `--kind` to inherit the existing `node_kind` when that choice is unambiguous. If a previously unique `(node_kind, hash)` now matches two or more locations, `himo update` leaves `links` unchanged and asks you to re-link that tag on a wider unique node. `lines:N` anchors on files not in `HEAD` always need a manual re-link.
+   - Use `himo check -v` on an uncommitted file to see unclaimed candidate line numbers and previews under a `changed` anchor.
    - `himo show <file>:<line>` matches a tag when the current unmodified span, or any span of an `ambiguous` match, covers that line.
    - Markdown tables ignore column-alignment padding and delimiter dash counts when hashing, but cell text, row/column edits, and alignment colons (`:---`, `---:`, `:---:`) still change the hash.
-   - Remove a mistaken anchor with `himo unlink <tag>`, `himo unlink <tag> <file>`, or `himo unlink <tag> <file>:<line>`.
+   - Replace a drifted anchor with `himo relink <tag> <file>:<line>`. Remove a mistaken anchor with `himo unlink <tag>`, `himo unlink <tag> <file>`, or `himo unlink <tag> <file>:<line>`.
    - Do **not** edit Markdown or source to insert tags. `himo` is out-of-band by design.
 
 ## Output
@@ -58,6 +59,6 @@ Use this skill when a repository should adopt `himo` for the first time. The goa
 Report:
 
 - proposed tags and why they are shared contracts
-- each `himo link` command that was run
+- each `himo link` or `himo relink` command that was run
 - any location skipped because the anchor was not unique
 - the final `links` file

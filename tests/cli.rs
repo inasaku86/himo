@@ -1365,6 +1365,12 @@ fn update_untracked_file_with_multiple_kinds_requires_manual_relink() {
         stderr.contains("not unique") || stderr.contains("matches"),
         "{stderr}"
     );
+    assert!(stderr.contains("himo relink"), "{stderr}");
+    assert!(stderr.contains("docs/draft.md:"), "{stderr}");
+    assert!(
+        stderr.contains("- active") || stderr.contains("- pending") || stderr.contains("- retry"),
+        "{stderr}"
+    );
     assert_eq!(read_links(repo.path()), before);
 }
 
@@ -1661,4 +1667,194 @@ fn lines_fallback_duplicated_in_same_file_is_ambiguous() {
         &["unlink", "notes.block", "notes/contract.txt:4"],
     );
     assert!(unlinked.contains("unlinked 1 link(s)"), "{unlinked}");
+}
+
+const UNCOMMITTED_ROWS: &str = "\
+# Status
+
+- row-a
+- row-b
+- row-c
+";
+
+const UNCOMMITTED_ROWS_EDIT: &str = "\
+# Status
+
+- row-a
+- row-b-edited
+- row-c
+";
+
+const UNCOMMITTED_TABLE: &str = "\
+# Spec
+
+| Name | Value |
+| --- | --- |
+| foo | bar |
+| baz | qux |
+| aa | bb |
+";
+
+const UNCOMMITTED_TABLE_EDIT: &str = "\
+# Spec
+
+| Name | Value |
+| --- | --- |
+| foo | bar |
+| baz | edited |
+| aa | bb |
+";
+
+#[test]
+fn update_uncommitted_list_rows_excludes_claimed_unchanged_siblings() {
+    let repo = init_repo();
+    write(repo.path(), "README.md", "seed\n");
+    commit_all(repo.path(), "init");
+    write(repo.path(), "docs/rows.md", UNCOMMITTED_ROWS);
+    link_kind(repo.path(), "row.a", "docs/rows.md:3", "list_item");
+    link_kind(repo.path(), "row.b", "docs/rows.md:4", "list_item");
+    link_kind(repo.path(), "row.c", "docs/rows.md:5", "list_item");
+    let before = read_links(repo.path());
+    let hash_a = hash_for(&before, "row.a", "docs/rows.md", "list_item");
+    let hash_c = hash_for(&before, "row.c", "docs/rows.md", "list_item");
+
+    write(repo.path(), "docs/rows.md", UNCOMMITTED_ROWS_EDIT);
+    let update_out = run_ok(repo.path(), &["update"]);
+    assert!(update_out.contains("updated 1 link(s)"), "{update_out}");
+    let after = read_links(repo.path());
+    assert_eq!(
+        hash_for(&after, "row.a", "docs/rows.md", "list_item"),
+        hash_a
+    );
+    assert_eq!(
+        hash_for(&after, "row.c", "docs/rows.md", "list_item"),
+        hash_c
+    );
+    assert_ne!(
+        hash_for(&after, "row.b", "docs/rows.md", "list_item"),
+        hash_for(&before, "row.b", "docs/rows.md", "list_item")
+    );
+    run_check_clean(repo.path(), &["check"]);
+}
+
+#[test]
+fn update_uncommitted_table_rows_excludes_claimed_unchanged_siblings() {
+    let repo = init_repo();
+    write(repo.path(), "README.md", "seed\n");
+    commit_all(repo.path(), "init");
+    write(repo.path(), "docs/table.md", UNCOMMITTED_TABLE);
+    link_kind(repo.path(), "cell.foo", "docs/table.md:5", "pipe_table_row");
+    link_kind(repo.path(), "cell.baz", "docs/table.md:6", "pipe_table_row");
+    link_kind(repo.path(), "cell.aa", "docs/table.md:7", "pipe_table_row");
+    let before = read_links(repo.path());
+
+    write(repo.path(), "docs/table.md", UNCOMMITTED_TABLE_EDIT);
+    let update_out = run_ok(repo.path(), &["update"]);
+    assert!(update_out.contains("updated 1 link(s)"), "{update_out}");
+    let after = read_links(repo.path());
+    assert_eq!(
+        hash_for(&after, "cell.foo", "docs/table.md", "pipe_table_row"),
+        hash_for(&before, "cell.foo", "docs/table.md", "pipe_table_row")
+    );
+    assert_ne!(
+        hash_for(&after, "cell.baz", "docs/table.md", "pipe_table_row"),
+        hash_for(&before, "cell.baz", "docs/table.md", "pipe_table_row")
+    );
+    run_check_clean(repo.path(), &["check"]);
+}
+
+#[test]
+fn update_uncommitted_multiple_unclaimed_candidates_prints_relink_hints() {
+    let repo = init_repo();
+    write(repo.path(), "README.md", "seed\n");
+    commit_all(repo.path(), "init");
+    write(
+        repo.path(),
+        "docs/draft.md",
+        "# Draft\n\n- active\n- inactive\n\n## Other\n\n- retry once\n- retry twice\n",
+    );
+    link_kind(repo.path(), "draft.status", "docs/draft.md:3", "list");
+    let before = read_links(repo.path());
+    write(
+        repo.path(),
+        "docs/draft.md",
+        "# Draft\n\n- active\n- inactive\n- pending\n\n## Other\n\n- retry once\n- retry twice\n",
+    );
+
+    let output = run(repo.path(), &["update"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("himo relink draft.status docs/draft.md:<line>"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("docs/draft.md:3-5") || stderr.contains("docs/draft.md:3-"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("- pending") || stderr.contains("- active"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("- retry once"), "{stderr}");
+    assert_eq!(read_links(repo.path()), before);
+}
+
+#[test]
+fn relink_inherits_node_kind_and_replaces_changed_record() {
+    let repo = init_repo();
+    write(repo.path(), "README.md", "seed\n");
+    commit_all(repo.path(), "init");
+    write(repo.path(), "docs/rows.md", UNCOMMITTED_ROWS);
+    link_kind(repo.path(), "row.b", "docs/rows.md:4", "list_item");
+    write(repo.path(), "docs/rows.md", UNCOMMITTED_ROWS_EDIT);
+    let before = read_links(repo.path());
+
+    let out = run_ok(repo.path(), &["relink", "row.b", "docs/rows.md:4"]);
+    assert!(
+        out.contains("relinked row.b  docs/rows.md  list_item"),
+        "{out}"
+    );
+    let after = read_links(repo.path());
+    assert_ne!(before, after);
+    assert_eq!(after.lines().count(), 1, "{after}");
+    run_check_clean(repo.path(), &["check"]);
+}
+
+#[test]
+fn relink_errors_when_no_existing_record() {
+    let repo = init_repo();
+    write(repo.path(), "docs/rows.md", UNCOMMITTED_ROWS);
+    let output = run(repo.path(), &["relink", "row.b", "docs/rows.md:4"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("himo link"), "{stderr}");
+}
+
+#[test]
+fn check_verbose_uncommitted_file_prints_unclaimed_candidates() {
+    let repo = init_repo();
+    write(repo.path(), "README.md", "seed\n");
+    commit_all(repo.path(), "init");
+    write(repo.path(), "docs/rows.md", UNCOMMITTED_ROWS);
+    link_kind(repo.path(), "row.a", "docs/rows.md:3", "list_item");
+    link_kind(repo.path(), "row.b", "docs/rows.md:4", "list_item");
+    link_kind(repo.path(), "row.c", "docs/rows.md:5", "list_item");
+    write(repo.path(), "docs/rows.md", UNCOMMITTED_ROWS_EDIT);
+
+    let verbose = run_check_drift(repo.path(), &["check", "-v"]);
+    assert!(verbose.contains("docs/rows.md  changed"), "{verbose}");
+    assert!(verbose.contains("    candidates:"), "{verbose}");
+    assert!(verbose.contains("docs/rows.md:4"), "{verbose}");
+    assert!(verbose.contains("- row-b-edited"), "{verbose}");
+    assert!(
+        !verbose.contains("- row-a") && !verbose.contains("- row-c"),
+        "claimed unchanged rows must be omitted from candidates:\n{verbose}"
+    );
+
+    let default = run_check_drift(repo.path(), &["check"]);
+    assert!(
+        !default.contains("candidates:"),
+        "default check must stay a flat list:\n{default}"
+    );
 }

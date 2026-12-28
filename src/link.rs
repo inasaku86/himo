@@ -42,7 +42,7 @@ pub fn run(tag: &str, target: &str, kind: Option<&str>, lines: Option<usize>) ->
     Ok(())
 }
 
-fn parse_target(target: &str) -> Result<(String, usize)> {
+pub(crate) fn parse_target(target: &str) -> Result<(String, usize)> {
     let (file, line) = target
         .rsplit_once(':')
         .ok_or_else(|| anyhow!("target must be <file>:<line>, got `{target}`"))?;
@@ -55,7 +55,13 @@ fn parse_target(target: &str) -> Result<(String, usize)> {
     Ok((file.to_string(), line))
 }
 
-fn link_lines(tag: &str, file: &str, source: &str, line: usize, n: usize) -> Result<LinkRecord> {
+pub(crate) fn link_lines(
+    tag: &str,
+    file: &str,
+    source: &str,
+    line: usize,
+    n: usize,
+) -> Result<LinkRecord> {
     if n == 0 {
         bail!("--lines must be >= 1");
     }
@@ -144,14 +150,14 @@ fn link_ast(
     })
 }
 
-fn join_kinds(hits: &[NodeHit]) -> String {
+pub(crate) fn join_kinds(hits: &[NodeHit]) -> String {
     hits.iter()
         .map(|h| h.kind.as_str())
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-fn join_kind_ranges(hits: &[NodeHit]) -> String {
+pub(crate) fn join_kind_ranges(hits: &[NodeHit]) -> String {
     hits.iter()
         .map(|h| format!("{}:{}", h.kind, format_range(h.start_line, h.end_line)))
         .collect::<Vec<_>>()
