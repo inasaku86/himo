@@ -1,6 +1,6 @@
 ---
 name: himo-onboarding
-description: Scan an existing repository's specs and source, propose shared contract tags, and bootstrap a `links` file with `himo link`. After edits, use `himo check`, `himo sync`, and `himo relink`.
+description: Scan an existing repository's specs and source, propose shared contract tags, and bootstrap a `links` file with `himo link`, `himo link --batch`, or `himo link --match`. After edits, use `himo unlinked`, `himo check`, `himo sync`, and `himo relink`.
 ---
 
 # himo onboarding
@@ -36,6 +36,20 @@ Use this skill when a repository should adopt `himo` for the first time. The goa
      ```
 
    - If you do not know the exact Tree-sitter `--kind` at `<file>:<line>` (for example `block` in Terraform `.tf`), run `himo link <tag> <file>:<line>` without `--kind`. In a non-interactive shell this fails and prints a deduplicated candidate list. Unique anchors are marked `[unique]` and listed first; colliding kinds that can be disambiguated by an enclosing ancestor are marked `[unique via scope <ancestor_kind>]`; remaining collisions are marked `[N matches]`. Rerun with a `[unique]` or auto-scopable `--kind`. The same `--kind` discovery applies to `himo relink` when the inherited kind is missing or not unique.
+   - Link many locations in one pass with `--batch`. Each non-empty, non-`#` line is `<tag> <file>:<line>` plus optional `--kind` / `--scope` / `--lines`, or tab-separated `<tag>\t<file>:<line>[\t<kind>[\t<scope>]]`. `-` reads stdin. Every line is validated before `links` is written:
+
+     ```bash
+     himo link --batch links.batch
+     himo link --batch -
+     ```
+
+   - Link every line that contains a literal substring with `--match`. Omit `--kind` to pick the narrowest unique or auto-scopable node on each matching line. Put `{n}` in the tag to number matches from 1:
+
+     ```bash
+     himo link spec.item docs/billing.md --match "- " --kind list_item
+     himo link spec.item.{n} docs/billing.md --match "- " --kind list_item
+     ```
+
    - If the extension is unsupported or the grammar is unavailable:
 
      ```bash
@@ -52,6 +66,7 @@ Use this skill when a repository should adopt `himo` for the first time. The goa
    - `himo show <file>:<line>` matches a tag when the current unmodified span, or any span of an `ambiguous` match, covers that line.
    - Markdown tables ignore column-alignment padding and delimiter dash counts when hashing, but cell text, row/column edits, and alignment colons (`:---`, `---:`, `:---:`) still change the hash.
    - Replace a drifted anchor with `himo relink <tag> <file>:<line>`. Remove a mistaken anchor with `himo unlink <tag>`, `himo unlink <tag> <file>`, or `himo unlink <tag> <file>:<line>`. If `<file>:<line>` matches more than one record, `unlink` lists each `node_kind` and line range and asks for `--kind <node_kind>` instead of deleting every match.
+   - After adding a sibling Markdown `list_item` / `pipe_table_row` or a new function next to linked siblings, run `himo unlinked <file>`. When `links` already has AST records for that file, `--kind` can be omitted and the command inspects the kinds already used there. Pass `--kind <node_kind>` to inspect one kind. Covered files print nothing.
    - Do **not** edit Markdown or source to insert tags. `himo` is out-of-band by design.
 
 ## Output
@@ -59,6 +74,6 @@ Use this skill when a repository should adopt `himo` for the first time. The goa
 Report:
 
 - proposed tags and why they are shared contracts
-- each `himo link` or `himo relink` command that was run
+- each `himo link`, `himo link --batch`, `himo link --match`, or `himo relink` command that was run
 - any location skipped because the anchor was not unique and could not be scoped
 - the final `links` file

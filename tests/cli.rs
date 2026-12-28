@@ -1,6 +1,7 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
 fn grammar_dir() -> PathBuf {
@@ -29,6 +30,23 @@ fn run_ok(repo: &Path, args: &[&str]) -> String {
 
 fn run(repo: &Path, args: &[&str]) -> Output {
     himo(repo).args(args).output().expect("spawn himo")
+}
+
+fn run_stdin(repo: &Path, args: &[&str], stdin: &str) -> Output {
+    let mut child = himo(repo)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn himo");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(stdin.as_bytes())
+        .expect("write stdin");
+    child.wait_with_output().expect("wait himo")
 }
 
 fn git(repo: &Path, args: &[&str]) {
@@ -2333,4 +2351,327 @@ fn explicit_scope_flag_and_invalid_scope_errors() {
         ],
     );
     assert!(relinked.contains("relinked tf.staging"), "{relinked}");
+}
+
+const BATCH_MD: &str = "\
+# Spec
+
+- alpha
+- beta
+";
+
+const RUST_FNS: &str = "\
+pub fn alpha() -> i32 { 1 }
+pub fn beta() -> i32 { 2 }
+";
+
+const RUST_FNS_ADDED: &str = "\
+pub fn alpha() -> i32 { 1 }
+pub fn beta() -> i32 { 2 }
+pub fn gamma() -> i32 { 3 }
+";
+
+const TS_FNS: &str = "\
+export function alpha() { return 1; }
+export function beta() { return 2; }
+";
+
+const TS_FNS_ADDED: &str = "\
+export function alpha() { return 1; }
+export function beta() { return 2; }
+export function gamma() { return 3; }
+";
+
+const TABLE_TWO_ROWS: &str = "\
+# Spec
+
+| Name | Value |
+| --- | --- |
+| foo | bar |
+| baz | qux |
+";
+
+const TABLE_THREE_ROWS: &str = "\
+# Spec
+
+| Name | Value |
+| --- | --- |
+| foo | bar |
+| baz | qux |
+| aa | bb |
+";
+
+#[test]
+fn link_help_documents_batch_and_match() {
+    let repo = init_repo();
+    let help = run_ok(repo.path(), &["link", "--help"]);
+    assert!(help.contains("--batch"), "{help}");
+    assert!(help.contains("--match"), "{help}");
+    assert!(help.contains("1-based match index"), "{help}");
+    let unlinked = run_ok(repo.path(), &["unlinked", "--help"]);
+    assert!(unlinked.contains("--kind"), "{unlinked}");
+    let top = run_ok(repo.path(), &["--help"]);
+    assert!(top.contains("unlinked"), "{top}");
+}
+
+#[test]
+fn link_batch_file_and_stdin_skip_comments_and_autoscope() {
+    let repo = init_repo();
+    write(repo.path(), "docs/billing.md", BILLING);
+    write(repo.path(), "src/domain/user.ts", USER_TS);
+    write(repo.path(), "infra/main.tf", DUP_TIMEOUT_TF);
+    commit_all(repo.path(), "init");
+
+    write(
+        repo.path(),
+        "batch.txt",
+        "\
+# bootstrap
+user.status docs/billing.md:5 --kind list
+
+user.status	src/domain/user.ts:1	enum_declaration
+tf.staging infra/main.tf:2 --kind attribute
+tf.prod\tinfra/main.tf:6\tattribute\tblock
+",
+    );
+    let out = run_ok(repo.path(), &["link", "--batch", "batch.txt"]);
+    assert!(
+        out.contains("linked user.status  docs/billing.md  list  "),
+        "{out}"
+    );
+    assert!(
+        out.contains("linked user.status  src/domain/user.ts  enum_declaration  "),
+        "{out}"
+    );
+    assert!(
+        out.contains("linked tf.staging  infra/main.tf  attribute  "),
+        "{out}"
+    );
+    assert!(out.contains("  block:"), "{out}");
+    assert!(out.contains("linked 4 record(s)"), "{out}");
+
+    let links = read_links(repo.path());
+    let mut sorted: Vec<_> = links.lines().collect();
+    sorted.sort();
+    assert_eq!(links.lines().collect::<Vec<_>>(), sorted, "{links}");
+    assert_eq!(
+        links
+            .lines()
+            .filter(|line| line.split_whitespace().count() == 5)
+            .count(),
+        2,
+        "{links}"
+    );
+
+    let repo_stdin = init_repo();
+    write(repo_stdin.path(), "docs/billing.md", BILLING);
+    commit_all(repo_stdin.path(), "init");
+    let stdin_out = run_stdin(
+        repo_stdin.path(),
+        &["link", "--batch", "-"],
+        "# from stdin\n\nuser.status docs/billing.md:4 --kind list_item\n",
+    );
+    assert!(
+        stdin_out.status.success(),
+        "stdin batch failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&stdin_out.stdout),
+        String::from_utf8_lossy(&stdin_out.stderr)
+    );
+    let stdin_stdout = String::from_utf8_lossy(&stdin_out.stdout);
+    assert!(
+        stdin_stdout.contains("linked user.status  docs/billing.md  list_item  "),
+        "{stdin_stdout}"
+    );
+    assert!(
+        stdin_stdout.contains("linked 1 record(s)"),
+        "{stdin_stdout}"
+    );
+}
+
+#[test]
+fn link_batch_is_atomic_and_reports_every_bad_line() {
+    let repo = init_repo();
+    write(repo.path(), "docs/billing.md", BILLING);
+    commit_all(repo.path(), "init");
+    link_kind(repo.path(), "user.status", "docs/billing.md:5", "list");
+    let before = read_links(repo.path());
+
+    write(
+        repo.path(),
+        "batch.txt",
+        "\
+user.status docs/billing.md:4 --kind list_item
+# keep going
+missing.tag docs/missing.md:1 --kind list
+user.status docs/billing.md:5 --kind no_such_kind
+",
+    );
+    let output = run(repo.path(), &["link", "--batch", "batch.txt"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("line 3:"), "{stderr}");
+    assert!(stderr.contains("line 4:"), "{stderr}");
+    assert!(
+        stderr.contains("links` was not modified") || stderr.contains("`links` was not modified"),
+        "{stderr}"
+    );
+    assert_eq!(read_links(repo.path()), before);
+}
+
+#[test]
+fn link_match_shared_tag_template_and_kind() {
+    let repo = init_repo();
+    write(repo.path(), "docs/items.md", BATCH_MD);
+    commit_all(repo.path(), "init");
+
+    let shared = run_ok(
+        repo.path(),
+        &[
+            "link",
+            "spec.item",
+            "docs/items.md",
+            "--match",
+            "- ",
+            "--kind",
+            "list_item",
+        ],
+    );
+    assert!(
+        shared.contains("linked spec.item  docs/items.md  list_item  "),
+        "{shared}"
+    );
+    assert_eq!(
+        shared
+            .matches("linked spec.item  docs/items.md  list_item  ")
+            .count(),
+        2,
+        "{shared}"
+    );
+    assert!(shared.contains("linked 2 record(s)"), "{shared}");
+
+    let repo_n = init_repo();
+    write(repo_n.path(), "docs/items.md", BATCH_MD);
+    commit_all(repo_n.path(), "init");
+    let templated = run_ok(
+        repo_n.path(),
+        &[
+            "link",
+            "spec.item.{n}",
+            "docs/items.md",
+            "--match",
+            "- ",
+            "--kind",
+            "list_item",
+        ],
+    );
+    assert!(
+        templated.contains("linked spec.item.1  docs/items.md  list_item  "),
+        "{templated}"
+    );
+    assert!(
+        templated.contains("linked spec.item.2  docs/items.md  list_item  "),
+        "{templated}"
+    );
+
+    let repo_auto = init_repo();
+    write(repo_auto.path(), "docs/items.md", BATCH_MD);
+    commit_all(repo_auto.path(), "init");
+    let auto = run_ok(
+        repo_auto.path(),
+        &["link", "spec.auto", "docs/items.md", "--match", "alpha"],
+    );
+    assert!(auto.contains("linked spec.auto  docs/items.md  "), "{auto}");
+    assert!(auto.contains("linked 1 record(s)"), "{auto}");
+}
+
+#[test]
+fn unlinked_infers_kinds_and_stays_silent_when_complete() {
+    let repo = init_repo();
+    write(repo.path(), "docs/items.md", BATCH_MD);
+    write(repo.path(), "docs/table.md", TABLE_TWO_ROWS);
+    write(repo.path(), "src/lib.rs", RUST_FNS);
+    write(repo.path(), "src/user.ts", TS_FNS);
+    commit_all(repo.path(), "init");
+
+    let missing_kind = run(repo.path(), &["unlinked", "docs/items.md"]);
+    assert!(!missing_kind.status.success());
+    let missing_err = String::from_utf8_lossy(&missing_kind.stderr);
+    assert!(missing_err.contains("--kind"), "{missing_err}");
+    assert!(missing_err.contains("list_item"), "{missing_err}");
+
+    link_kind(repo.path(), "item.alpha", "docs/items.md:3", "list_item");
+    link_kind(repo.path(), "item.beta", "docs/items.md:4", "list_item");
+    link_kind(repo.path(), "row.foo", "docs/table.md:5", "pipe_table_row");
+    link_kind(repo.path(), "row.baz", "docs/table.md:6", "pipe_table_row");
+    link_kind(repo.path(), "fn.alpha", "src/lib.rs:1", "function_item");
+    link_kind(repo.path(), "fn.beta", "src/lib.rs:2", "function_item");
+    link_kind(
+        repo.path(),
+        "ts.alpha",
+        "src/user.ts:1",
+        "function_declaration",
+    );
+    link_kind(
+        repo.path(),
+        "ts.beta",
+        "src/user.ts:2",
+        "function_declaration",
+    );
+
+    for file in [
+        "docs/items.md",
+        "docs/table.md",
+        "src/lib.rs",
+        "src/user.ts",
+    ] {
+        let clean = run(repo.path(), &["unlinked", file]);
+        assert!(
+            clean.status.success(),
+            "unlinked {file} failed: {}",
+            String::from_utf8_lossy(&clean.stderr)
+        );
+        assert!(
+            clean.stdout.is_empty(),
+            "expected silent unlinked for {file}, got:\n{}",
+            String::from_utf8_lossy(&clean.stdout)
+        );
+    }
+
+    write(
+        repo.path(),
+        "docs/items.md",
+        "\
+# Spec
+
+- alpha
+- beta
+- gamma
+",
+    );
+    write(repo.path(), "docs/table.md", TABLE_THREE_ROWS);
+    write(repo.path(), "src/lib.rs", RUST_FNS_ADDED);
+    write(repo.path(), "src/user.ts", TS_FNS_ADDED);
+
+    let items = run_ok(repo.path(), &["unlinked", "docs/items.md"]);
+    assert!(items.contains("docs/items.md:"), "{items}");
+    assert!(items.contains("list_item"), "{items}");
+    assert!(items.contains("gamma"), "{items}");
+
+    let table = run_ok(repo.path(), &["unlinked", "docs/table.md"]);
+    assert!(table.contains("pipe_table_row"), "{table}");
+    assert!(table.contains("aa"), "{table}");
+
+    let rust = run_ok(repo.path(), &["unlinked", "src/lib.rs"]);
+    assert!(rust.contains("function_item"), "{rust}");
+    assert!(rust.contains("gamma"), "{rust}");
+
+    let ts = run_ok(repo.path(), &["unlinked", "src/user.ts"]);
+    assert!(ts.contains("function_declaration"), "{ts}");
+    assert!(ts.contains("gamma"), "{ts}");
+
+    let explicit = run_ok(
+        repo.path(),
+        &["unlinked", "docs/items.md", "--kind", "list_item"],
+    );
+    assert!(explicit.contains("gamma"), "{explicit}");
 }

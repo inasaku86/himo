@@ -8,7 +8,7 @@
 
 `himo` は、Markdown やソースコードにタグやコメントを埋め込まずに、仕様と実装の対応箇所を同期し続けるためのローカル CLI です。
 
-関連箇所をタグでまとめて、ソート済みの単一ファイル `links` に記録します。`himo show` でタグ・ファイル・行番号に紐づく現在の箇所を確認でき、仕様ドキュメントやソースコードの編集後に `himo check` を実行すると、対応するタグの関連箇所をリストとして一覧表示します。`himo sync` はハッシュを最新化し、すでに `unchanged` と判定されたノードは候補から外します。置き換え候補が複数残るときは、`himo relink <tag> <file>:<line>` でずれたレコードを 1 コマンドで付け直せます。同じ葉ノードが別々の囲みブロックに現れる場合は、任意のスコープ列で区別できます。`himo upgrade` は実行中のバイナリを GitHub Releases の最新版へ置き換えます。
+関連箇所をタグでまとめて、ソート済みの単一ファイル `links` に記録します。`himo show` でタグ・ファイル・行番号に紐づく現在の箇所を確認できます。`himo link --batch` と `himo link --match` は、複数のアンカーを一度にまとめて書き込みます。`himo unlinked` は、そのファイルでまだどの未変更アンカーにも覆われていない AST ノードを列挙します。仕様ドキュメントやソースコードの編集後に `himo check` を実行すると、対応するタグの関連箇所をリストとして一覧表示します。`himo sync` はハッシュを最新化し、すでに `unchanged` と判定されたノードは候補から外します。置き換え候補が複数残るときは、`himo relink <tag> <file>:<line>` でずれたレコードを 1 コマンドで付け直せます。同じ葉ノードが別々の囲みブロックに現れる場合は、任意のスコープ列で区別できます。`himo upgrade` は実行中のバイナリを GitHub Releases の最新版へ置き換えます。
 
 ## インストール
 
@@ -161,6 +161,9 @@ tf.timeout     infra/main.tf       attribute  d5f1230f  block:aa11bb22
 
 ```bash
 himo link <tag> <file>:<line> [--kind <node_kind>] [--lines <N>] [--scope <scope_kind>]
+himo link --batch <path>
+himo link <tag> <file> --match <substring> [--kind <node_kind>] [--scope <scope_kind>] [--lines <N>]
+himo unlinked <file> [--kind <node_kind>]
 himo show [target]
 himo check [--base <ref> | --all] [-v | --diff]
 himo sync [tag...]
@@ -170,6 +173,9 @@ himo unlink <tag> [target] [--kind <node_kind>]
 ```
 
 - **`himo link`** — `<file>` をパースして `<line>` を囲む AST ノードを列挙し、一意な `(node_kind, hash)` アンカーを書き込みます。`--kind` または `--lines` を指定すると非対話で実行できます。TTY がないときは、候補を `(node_kind, 行範囲)` で重複除去し、各行に `[unique]`、`[unique via scope <ancestor_kind>]`、`[N matches]` のいずれかを付けます。`(node_kind, hash)` がファイル内で一意でないときは、内側から外側へ囲み祖先を辿り、ファイル内で一意かつその内側で葉が一意になる最も近い祖先を 5 列目に書きます。`--scope <scope_kind>` を付けると、その種類の囲み祖先を必須にします。一意な囲み祖先がなければ、一意でない旨のエラーで終わります。タグは空にできず、空白や制御文字を含められず、先頭を `#` にできません。
+- **`himo link --batch <path>`** — `<path>` から、空行と `#` で始まる行を除いた各行を読みます。`<path>` が `-` のときは標準入力を使います。各行は `<tag> <file>:<line>` に任意の `--kind` / `--scope` / `--lines` を足した形式か、タブ区切りの `<tag>\t<file>:<line>[\t<kind>[\t<scope>]]` です。解決規則は通常の `himo link` と同じで、葉が重複していれば自動でスコープします。すべての行を検証してから `links` を書き、1 行でも失敗したら入力行番号付きで誤りをすべて出し、`links` は変えません。成功時はレコードをマージしてソート・重複除去し、`links` を一度だけ書いて、リンクした各レコードと要約を出します。
+- **`himo link <tag> <file> --match <substring>`** — `<file>` のうち、リテラル `<substring>` を含む行をすべて対象にします。各行は `--kind` / `--lines` / `--scope` で解決し、`--kind` を省略したときは、その行を覆う最も狭い一意または自動スコープ可能なノードを選びます。複数の一致行が同じノードに対応するときは 1 件だけリンクします。`<tag>` に `{n}` があるときは、1 始まりの一致番号（`1`、`2`、…）に置き換えます。なければ、一致したノードをすべて同じ `<tag>` で記録します。書き込み前にすべての一致を検証し、ソートして一度だけ書き、各レコードと要約を出します。
+- **`himo unlinked`** — `<file>` をパースし、`links` の現在 `unchanged` なアンカーが覆っていない AST ノードを列挙します。`--kind <node_kind>` を付けると、その種類だけを見ます。`--kind` を省略し、`links` にそのファイルの AST レコードがあるときは、すでに使われている `node_kind` を推定します。そのため、リンク済みの兄弟の横に Markdown の `list_item` や `pipe_table_row`、あるいは関数が増えたときも自動で拾えます。`--kind` がなく、そのファイルの AST レコードもないときは、`--kind` を求め、ファイル内のノード種類を列挙します。覆われていないノードは `<file>:<start>-<end>  <node_kind>  <preview>` の形式で出します。対象ノードがすべて覆われていれば何も出さず、終了コード `0` で終わります。
 - **`himo show`** — リンク済み箇所の現在の行範囲と事実ベースの状態（`changed` / `ambiguous` / `unchanged`）を表示します。アンカーが `changed` で、そのファイルが `HEAD` にある場合は、`HEAD` 側の範囲を `git diff -U0` のハンクで対応付け、行範囲付きで表示します。未追跡・削除済みなど対応付けできない場合は `<file>  changed` にフォールバックします。`ambiguous` のアンカーは、一致した範囲をすべて `<file>:<r1>,<r2>,...` の形で並べます。引数なしですべてのタグを出力します。`<target>` にはタグ名、`<file>:<line>`、`<file>` のいずれかを指定できます。まずタグ名に一致するものを探し、該当しなければ、行指定はその行を含む未変更の現在範囲、または `ambiguous` のいずれかの一致範囲を持つタグを、ファイル指定はそのファイルを参照するすべてのタグを選びます。
 - **`himo check`** — `HEAD` または `--base <ref>` との差分に加え、未追跡ファイルも対象にします。`--all` では `links` に載っているすべてのファイルを見ます。`git diff` は `--no-renames` 付きで実行するため、ステージ済みの `git mv old new` でも記録済みの `old` が差分に残ります。記録パスがすでに存在しないリンク済みファイルは、リネームや削除がコミット済みでも走査します。Git のリネームは `<old_path>  changed (renamed to <new_path>)` と出します。アンカーに変化があったタグ、または同じアンカーが複数箇所に一致するようになったタグごとに、関連するすべての箇所を `changed`、`ambiguous`、`unchanged` の状態付きで出力します。`changed` のアンカーは、記録ハッシュが残っている基準側があれば、対応付けた作業ツリー上の行範囲を付けます。未コミットの編集では `HEAD`、コミット済みの編集では、その `(node_kind, hash)` がまだ存在した直近 20 件以内のコミットを使います。`ambiguous` のアンカーは一致した範囲をすべて付けます。`-v` / `--diff` を付けると、変更されたアンカーの下に基準側と作業ツリー側の短い抜粋を表示します。コミット後でも行範囲と抜粋を出します。変更されたレコードのファイルがまだ `HEAD` にないときは、同じ `node_kind` で、そのファイルの他レコードが `unchanged` としてすでに対応付けているノードを除いた候補を `candidates:` として `<file>:<start>-<end>` と 1 行プレビュー付きで出します（最大 5 件）。`ambiguous` のアンカーは状態行だけを出します。12 行を超える抜粋は省略します。通常の `himo check` は、アンカーごとに 1 行の一覧のままです。通常の `himo check` / `himo check --all` は、きれいな状態では何も出しません。`himo check -v` / `--diff` は、きれいな状態なら `checked <N> anchor(s) across <M> tag(s): all unchanged` と出します。変化や重複があれば終了コード `1`、問題がなければ `0` です。
 - **`himo sync`** — 変更された `HEAD` 側のノードを `git diff -U0 HEAD -- <file>` のハンク経由で対応付け、ハッシュを再計算して `links` を書き換えます。タグを指定すると、そのタグだけを更新します。コミット済み・未コミットを問わず、そのファイルでいずれかのレコードが `unchanged` として対応付けているノードは使用済みとして扱います。ハンクでの対応付けが一意に決まらないとき、またはファイルがまだ `HEAD` にないときは、同じ `node_kind` の未使用ノードを見ます。未使用候補がちょうど 1 件で、そのハッシュがファイル内で一意なら自動で更新します。たとえば Markdown の表やリストで 1 行だけ編集し、残りのリンク済み行が `unchanged` のままなら、その 1 行へ更新できます。未使用候補が複数残り、標準入力と標準出力がどちらも TTY なら、行範囲と 1 行プレビュー（`HEAD` があれば旧プレビューも）を番号付きで出し、番号を待ちます。`0` または Enter でスキップします。非対話のとき、またはスキップしたときは `links` を変えず、番号付き候補と `himo relink <tag> <file>:<line>` を案内します。`HEAD` にないファイルの `lines:N` は手動での再リンクが必要です。Git が記録パスのリネーム（`git mv`。コミット済みも含む）を報告しているときは、記録済みの `(node_kind, hash)` が新しいパスで一意に一致すれば `file` を書き換えます。新しいパスで曖昧なく対応付けできる場合も更新します。Git のリネーム記録がないファイルシステム上の改名、削除、別ファイルへのコピーはそのまま残し、手動で再リンクできるよう報告します。挿入行と編集が重なり、未使用候補が複数残る場合も手動での再リンクを求めます。以前は一意だった `(node_kind, hash)` が 2 箇所以上に一致するようになった場合は、そのレコードを書き換えず、より広い一意なノードかスコープ付きでタグを付け直すよう求めます。スコープ付きレコードは、葉かスコープのどちらかが変われば両方のハッシュを最新化します。
@@ -212,6 +218,14 @@ himo link user.status src/domain/user.ts:1 --kind enum_declaration
 
 `himo relink` でも同じ `--kind` / `--lines` / `--scope` を使えます。省略すると、判断が一意なときに既存レコードの `node_kind` または `lines:N` を引き継ぎます。引き継いだ種類が `<file>:<line>` にない、または一意でなくスコープでも区別できないときは、`himo link` と同様にその行の候補 kind を列挙します。
 
+複数箇所をまとめてリンクし、まだリンクしていない兄弟を探す例:
+
+```bash
+himo link --batch links.batch
+himo link spec.item.{n} docs/billing.md --match "- " --kind list_item
+himo unlinked docs/billing.md
+```
+
 ### 同一の葉ノードを区別する `--scope`
 
 同じ葉テキストが 2 つの囲みブロックに現れると、`(node_kind, hash)` は一意になりません。そのときは `himo link` が、一意な最も近い祖先を記録します。
@@ -236,4 +250,4 @@ Tree-sitter の WASM パーサーは以下の順で遅延ロードされます�
 
 ## オンボーディングスキル
 
-[`skills/himo-onboarding/SKILL.md`](skills/himo-onboarding/SKILL.md) を既存リポジトリに配置すると、仕様書とコードを走査して関連箇所の初期タグ候補を提案し、`himo link` で `links` をブートストラップできます。
+[`skills/himo-onboarding/SKILL.md`](skills/himo-onboarding/SKILL.md) を既存リポジトリに配置すると、仕様書とコードを走査して関連箇所の初期タグ候補を提案し、`himo link`、`himo link --batch`、`himo link --match` で `links` をブートストラップできます。兄弟ノードが増えたあとは、`himo unlinked <file>` でまだ覆われていないノードを確認できます。

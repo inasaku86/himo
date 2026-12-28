@@ -12,6 +12,7 @@ pub mod resolve;
 pub mod show;
 pub mod sync;
 pub mod unlink;
+pub mod unlinked;
 pub mod upgrade;
 
 use anyhow::Result;
@@ -31,11 +32,14 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Anchor a tag to an AST node (or `lines:N` window) at `<file>:<line>`. Non-TTY candidate lists are deduplicated and marked `[unique]`, `[unique via scope <kind>]`, or `[N matches]`.
+    /// Anchor a tag to an AST node (or `lines:N` window) at `<file>:<line>`. Non-TTY candidate lists are deduplicated and marked `[unique]`, `[unique via scope <kind>]`, or `[N matches]`. `--batch` links many targets atomically; `--match` links every line that contains a substring.
     Link {
-        tag: String,
-        /// Target as `<file>:<line>` (1-based line).
-        target: String,
+        /// Tag to attach. Required unless `--batch` is used. With `--match`, a {{n}} placeholder expands to the 1-based match index.
+        #[arg(required_unless_present = "batch")]
+        tag: Option<String>,
+        /// Target as `<file>:<line>` (1-based line), or `<file>` when `--match` is set.
+        #[arg(required_unless_present = "batch")]
+        target: Option<String>,
         /// Select this Tree-sitter `node.type` without prompting.
         #[arg(long)]
         kind: Option<String>,
@@ -45,6 +49,17 @@ enum Commands {
         /// Restrict a non-unique `(node_kind, hash)` to this enclosing AST `node.type`.
         #[arg(long)]
         scope: Option<String>,
+        /// Read `<tag> <file>:<line>` entries from PATH (`-` reads stdin). Validates every line before writing `links`.
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["tag", "target", "match_substring", "kind", "lines", "scope"])]
+        batch: Option<String>,
+        /// Link every line in `<file>` that contains this literal substring.
+        #[arg(
+            long = "match",
+            value_name = "SUBSTRING",
+            allow_hyphen_values = true,
+            conflicts_with = "batch"
+        )]
+        match_substring: Option<String>,
     },
     /// Print a checklist of related locations after local edits, including duplicated anchors and Git renames.
     Check {
@@ -98,6 +113,14 @@ enum Commands {
         #[arg(long)]
         kind: Option<String>,
     },
+    /// List AST nodes in `<file>` that are not covered by an unmodified `links` anchor.
+    Unlinked {
+        /// File to inspect.
+        file: String,
+        /// Inspect this Tree-sitter `node.type`. Omit to infer kinds already used in `links` for `<file>`.
+        #[arg(long)]
+        kind: Option<String>,
+    },
 }
 
 pub fn run() -> Result<u8> {
@@ -109,8 +132,27 @@ pub fn run() -> Result<u8> {
             kind,
             lines,
             scope,
+            batch,
+            match_substring,
         } => {
-            link::run(&tag, &target, kind.as_deref(), lines, scope.as_deref())?;
+            if let Some(path) = batch {
+                link::run_batch(&path)?;
+            } else if let Some(substring) = match_substring {
+                let tag = tag.expect("clap requires tag unless --batch");
+                let file = target.expect("clap requires target unless --batch");
+                link::run_match(
+                    &tag,
+                    &file,
+                    &substring,
+                    kind.as_deref(),
+                    lines,
+                    scope.as_deref(),
+                )?;
+            } else {
+                let tag = tag.expect("clap requires tag unless --batch");
+                let target = target.expect("clap requires target unless --batch");
+                link::run(&tag, &target, kind.as_deref(), lines, scope.as_deref())?;
+            }
             Ok(0)
         }
         Commands::Check { base, all, diff } => {
@@ -144,6 +186,10 @@ pub fn run() -> Result<u8> {
         }
         Commands::Unlink { tag, target, kind } => {
             unlink::run(&tag, target.as_deref(), kind.as_deref())?;
+            Ok(0)
+        }
+        Commands::Unlinked { file, kind } => {
+            unlinked::run(&file, kind.as_deref())?;
             Ok(0)
         }
     }
