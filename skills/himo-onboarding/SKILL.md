@@ -46,8 +46,9 @@ Use this skill when a repository should adopt `himo` for the first time. The goa
 
 4. **Verify**
    - Confirm `links` is sorted 4-column text and contains every proposed tag at least twice when the contract is shared.
-   - Run `himo check --all`. A clean tree should print nothing and exit `0`. Drift exits `1`.
-   - After reviewing related locations, run `himo update` or `himo update <tag>` to refresh hashes. If a remap is ambiguous, re-link manually.
+   - Run `himo check --all`. A clean tree should print nothing and exit `0`. Drift exits `1`. Changed anchors include a mapped `<file>:<start>-<end>` range when the file exists in `HEAD`. Use `himo check -v` or `himo check --diff` to inspect before/after snippets for each changed anchor.
+   - After reviewing related locations, run `himo update` or `himo update <tag>` to refresh hashes. If a remap is ambiguous, re-link manually. For a new or untracked file that is not yet in `HEAD`, `himo update` can refresh an AST anchor only when that file contains exactly one node of the recorded `node_kind`; otherwise re-link manually. `lines:N` anchors on files not in `HEAD` always need a manual re-link.
+   - Markdown tables ignore column-alignment padding and delimiter dash counts when hashing, but cell text, row/column edits, and alignment colons (`:---`, `---:`, `:---:`) still change the hash.
    - Remove a mistaken anchor with `himo unlink <tag>`, `himo unlink <tag> <file>`, or `himo unlink <tag> <file>:<line>`.
    - Do **not** edit Markdown or source to insert tags. `himo` is out-of-band by design.
 

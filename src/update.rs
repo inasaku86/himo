@@ -1,4 +1,4 @@
-use crate::anchor::{locate_record, AnchorStatus};
+use crate::anchor::locate_record;
 use crate::fallback;
 use crate::git::{
     self, diff_file, map_span, parse_hunks, read_worktree, replacement_changed_line_count,
@@ -85,7 +85,7 @@ fn update_file(
     let parsed_now = session.parse_path(file, &worktree)?;
     let mut changed = Vec::new();
     for rec in recs {
-        if locate_record(rec, &worktree, parsed_now.as_ref())? == AnchorStatus::Changed {
+        if locate_record(rec, &worktree, parsed_now.as_ref())?.is_changed() {
             changed.push(rec);
         }
     }
@@ -94,13 +94,7 @@ fn update_file(
     }
 
     let Some(head_src) = show_head(repo, file)? else {
-        for rec in changed {
-            manual.push(format!(
-                "{}: no HEAD version; re-link `{}` ({}) manually",
-                rec.file, rec.tag, rec.node_kind
-            ));
-        }
-        return Ok(0);
+        return update_without_head(parsed_now.as_ref(), &changed, next, manual);
     };
 
     let hunks = parse_hunks(&diff_file(repo, file)?);
@@ -126,6 +120,69 @@ fn update_file(
         }
     }
     Ok(updated)
+}
+
+fn update_without_head(
+    parsed_now: Option<&crate::parse::ParsedFile>,
+    changed: &[&LinkRecord],
+    next: &mut [LinkRecord],
+    manual: &mut Vec<String>,
+) -> Result<usize> {
+    let mut updated = 0usize;
+    for rec in changed {
+        match refresh_without_head(rec, parsed_now) {
+            Ok(new_rec) => {
+                if let Some(slot) = next.iter_mut().find(|r| *r == *rec) {
+                    *slot = new_rec;
+                    updated += 1;
+                }
+            }
+            Err(msg) => manual.push(msg),
+        }
+    }
+    Ok(updated)
+}
+
+fn refresh_without_head(
+    rec: &LinkRecord,
+    parsed_now: Option<&crate::parse::ParsedFile>,
+) -> Result<LinkRecord, String> {
+    if rec.is_lines_fallback().is_some() {
+        return Err(format!(
+            "{}: file is not in HEAD; `{}` ({}) cannot be remapped without a committed baseline; re-link `{}` manually",
+            rec.file, rec.node_kind, rec.hash, rec.tag
+        ));
+    }
+    let Some(parsed_now) = parsed_now else {
+        return Err(format!(
+            "{}: file is not in HEAD and grammar is unavailable for `{}`; re-link `{}` manually",
+            rec.file, rec.node_kind, rec.tag
+        ));
+    };
+    let hits = all_named_hits(parsed_now).map_err(|e| format!("{}: {e}", rec.file))?;
+    let same_kind: Vec<_> = hits
+        .into_iter()
+        .filter(|hit| hit.kind == rec.node_kind)
+        .collect();
+    match same_kind.as_slice() {
+        [hit] => Ok(LinkRecord {
+            tag: rec.tag.clone(),
+            file: rec.file.clone(),
+            node_kind: rec.node_kind.clone(),
+            hash: hit.hash.clone(),
+        }),
+        [] => Err(format!(
+            "{}: file is not in HEAD and no `{}` node was found; re-link `{}` manually",
+            rec.file, rec.node_kind, rec.tag
+        )),
+        many => Err(format!(
+            "{}: file is not in HEAD and `{}` is not unique ({} matches); re-link `{}` manually",
+            rec.file,
+            rec.node_kind,
+            many.len(),
+            rec.tag
+        )),
+    }
 }
 
 fn refresh_record(

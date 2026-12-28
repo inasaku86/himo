@@ -1,11 +1,10 @@
-use crate::anchor::AnchorStatus;
 use crate::git::{changed_files, repo_root};
 use crate::links;
 use crate::resolve::{print_tags, resolve_files};
 use anyhow::Result;
 use std::collections::BTreeSet;
 
-pub fn run(base: Option<&str>, all: bool) -> Result<bool> {
+pub fn run(base: Option<&str>, all: bool, verbose: bool) -> Result<bool> {
     if base.is_some() && all {
         anyhow::bail!("pass only one of --base or --all");
     }
@@ -35,7 +34,7 @@ pub fn run(base: Option<&str>, all: bool) -> Result<bool> {
     let changed_status = resolve_files(&repo, &records, &scan_files, all)?;
     let tags_with_changes: BTreeSet<&str> = changed_status
         .iter()
-        .filter(|item| item.status == AnchorStatus::Changed)
+        .filter(|item| item.status.is_changed())
         .map(|item| item.record.tag.as_str())
         .collect();
     if tags_with_changes.is_empty() {
@@ -48,6 +47,6 @@ pub fn run(base: Option<&str>, all: bool) -> Result<bool> {
         .map(|r| r.file.clone())
         .collect();
     let resolved = resolve_files(&repo, &records, &peer_files, all)?;
-    print_tags(resolved, Some(&tags_with_changes));
+    print_tags(resolved, Some(&tags_with_changes), Some(&repo), verbose);
     Ok(true)
 }

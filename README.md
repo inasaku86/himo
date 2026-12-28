@@ -88,7 +88,26 @@ himo check
 
 ```text
 [user.status]
-  docs/billing.md         changed
+  docs/billing.md:4-7     changed
+  src/domain/user.ts:1-4  unchanged
+```
+
+Pass `-v` / `--diff` to print compact before/after snippets under each `changed` anchor:
+
+```bash
+himo check -v
+```
+
+```text
+[user.status]
+  docs/billing.md:4-7     changed
+    before:
+      - active
+      - inactive
+    after:
+      - active
+      - inactive
+      - pending
   src/domain/user.ts:1-4  unchanged
 ```
 
@@ -130,22 +149,22 @@ user.status    src/domain/user.ts  enum_declaration  7f8e9a01
 - `tag` — logical group ID for related locations
 - `file` — repo-relative path
 - `node_kind` — raw Tree-sitter `node.type` (language-agnostic), or `lines:N` when no grammar is available
-- `hash` — first 8 lowercase hex chars of SHA-256 over the node's normalized text (CRLF → LF, trailing spaces trimmed per line)
+- `hash` — first 8 lowercase hex chars of SHA-256 over the node's normalized text (CRLF → LF, trailing spaces trimmed per line). Markdown table nodes (`pipe_table`, `pipe_table_header`, `pipe_table_delimiter_row`, `pipe_table_row`, `pipe_table_cell`, and related delimiter/alignment nodes) also ignore column-alignment padding and delimiter dash counts, while keeping alignment colons such as `:---`, `---:`, and `:---:`.
 
 ## Commands
 
 ```bash
 himo link <tag> <file>:<line> [--kind <node_kind>] [--lines <N>]
 himo show [target]
-himo check [--base <ref> | --all]
+himo check [--base <ref> | --all] [-v | --diff]
 himo update [tag...]
 himo unlink <tag> [target]
 ```
 
 - **`himo link`** parses `<file>`, lists enclosing AST nodes at `<line>`, and writes a unique `(node_kind, hash)` anchor. Pass `--kind` or `--lines` to stay non-interactive. Tags must be non-empty, must not contain whitespace or control characters, and must not start with `#`.
-- **`himo show`** prints linked locations with resolved current line ranges and factual status (`changed` / `unchanged`). With no target it prints every tag. `<target>` may be a tag name, `<file>:<line>`, or `<file>`. A tag name is matched first; otherwise a line selects tags whose current unmodified span covers that line, and a file selects every tag that references it.
-- **`himo check`** looks at changed tracked files versus `HEAD` (or `--base <ref>` / `--all`) and also includes untracked files. For every tag with a changed anchor it prints each related location with factual status: `changed` or `unchanged`. It exits `1` when any linked anchor changed and `0` when the tree is clean.
-- **`himo update`** maps each changed `HEAD` node through `git diff -U0 HEAD -- <file>` hunks, recomputes the hash, and rewrites `links`. Pass one or more tags to refresh only those tags. Deleted or cross-file moves are left untouched and reported for manual re-linking. Ambiguous remaps, such as a sibling inserted beside an edited node, also require a manual re-link.
+- **`himo show`** prints linked locations with resolved current line ranges and factual status (`changed` / `unchanged`). When an anchor is `changed` and the file exists in `HEAD`, the old span is mapped through `git diff -U0` hunks so the output still includes a line range. Untracked, deleted, or otherwise unmappable files fall back to `<file>  changed`. With no target it prints every tag. `<target>` may be a tag name, `<file>:<line>`, or `<file>`. A tag name is matched first; otherwise a line selects tags whose current unmodified span covers that line, and a file selects every tag that references it.
+- **`himo check`** looks at changed tracked files versus `HEAD` (or `--base <ref>` / `--all`) and also includes untracked files. For every tag with a changed anchor it prints each related location with factual status: `changed` or `unchanged`. Changed anchors include the mapped worktree line range when the file exists in `HEAD`. Pass `-v` / `--diff` to print compact indented before/after snippets under each changed anchor (`HEAD` node text versus the mapped worktree node or lines). Snippets longer than 12 lines are truncated. Default `himo check` stays a flat one-line-per-anchor list. It exits `1` when any linked anchor changed and `0` when the tree is clean.
+- **`himo update`** maps each changed `HEAD` node through `git diff -U0 HEAD -- <file>` hunks, recomputes the hash, and rewrites `links`. Pass one or more tags to refresh only those tags. If a file is not in `HEAD` yet (new or untracked before the first commit) and the record uses an AST `node_kind`, `himo update` rewrites the hash when the worktree file contains exactly one node of that kind. Zero or multiple matches, or a `lines:N` fallback, leave the record unchanged and report a manual re-link explaining that the file is not in `HEAD`. Deleted or cross-file moves are left untouched and reported for manual re-linking. Ambiguous remaps, such as a sibling inserted beside an edited node, also require a manual re-link.
 - **`himo unlink`** removes links. `himo unlink <tag>` drops every link with that tag. `himo unlink <tag> <file>` drops that tag in one file, even if the anchor drifted or the file was deleted. `himo unlink <tag> <file>:<line>` drops links whose current unmodified span covers that line.
 
 Inspect locations before editing:

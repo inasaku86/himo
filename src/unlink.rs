@@ -86,7 +86,7 @@ fn unlink_file_line(
             } if start_line <= line && line <= end_line => {
                 matched.insert(item.record.line());
             }
-            AnchorStatus::Changed => drifted = true,
+            AnchorStatus::Changed { .. } => drifted = true,
             AnchorStatus::Unmodified { .. } => {}
         }
     }

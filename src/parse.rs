@@ -1,5 +1,5 @@
 use crate::grammar::{language_for_path, GrammarLoader};
-use crate::hash::hash_text;
+use crate::hash::{hash_text, unify_newlines};
 use anyhow::{anyhow, Result};
 use tree_sitter::{Node, Parser, Tree, WasmStore};
 
@@ -83,14 +83,178 @@ fn node_text<'a>(node: Node, source: &'a str) -> Result<&'a str> {
 fn hit_from_node(node: Node, source: &str) -> Result<NodeHit> {
     let text = node_text(node, source)?;
     let (start_line, end_line) = line_span(node);
+    let kind = node.kind();
     Ok(NodeHit {
-        kind: node.kind().to_string(),
-        hash: hash_text(text),
+        kind: kind.to_string(),
+        hash: hash_node_text(kind, text),
         start_line,
         end_line,
         start_byte: node.start_byte(),
         end_byte: node.end_byte(),
     })
+}
+
+fn hash_node_text(kind: &str, text: &str) -> String {
+    if is_markdown_table_kind(kind) {
+        hash_text(&normalize_markdown_table_text(kind, text))
+    } else {
+        hash_text(text)
+    }
+}
+
+pub fn is_markdown_table_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "pipe_table"
+            | "pipe_table_header"
+            | "pipe_table_delimiter_row"
+            | "pipe_table_row"
+            | "pipe_table_cell"
+            | "pipe_table_delimiter_cell"
+            | "pipe_table_align_left"
+            | "pipe_table_align_right"
+    )
+}
+
+/// Collapse Markdown table alignment padding so column spacing and delimiter
+/// dash counts do not change the hash. Alignment colons are preserved.
+pub fn normalize_markdown_table_text(kind: &str, text: &str) -> String {
+    let unified = unify_newlines(text);
+    match kind {
+        "pipe_table_cell" => trim_table_padding(&unified).to_string(),
+        "pipe_table_delimiter_cell" => canonicalize_delimiter_cell(trim_table_padding(&unified)),
+        "pipe_table_align_left" | "pipe_table_align_right" => unified.trim().to_string(),
+        "pipe_table_delimiter_row" => unified
+            .lines()
+            .map(|line| normalize_table_row(line, true))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "pipe_table" => {
+            let lines: Vec<&str> = unified.lines().collect();
+            lines
+                .iter()
+                .enumerate()
+                .map(|(idx, line)| {
+                    normalize_table_row(line, idx == 1 && looks_like_delimiter_row(line))
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+        _ => unified
+            .lines()
+            .map(|line| normalize_table_row(line, false))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+fn trim_table_padding(text: &str) -> &str {
+    text.trim_matches(|c| c == ' ' || c == '\t')
+}
+
+fn looks_like_delimiter_row(line: &str) -> bool {
+    let (_, _, cells) = split_pipe_cells(trim_table_padding(line));
+    !cells.is_empty() && cells.iter().all(|cell| is_delimiter_cell(cell))
+}
+
+fn is_delimiter_cell(cell: &str) -> bool {
+    let trimmed = trim_table_padding(cell);
+    let bytes = trimmed.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let mut i = 0;
+    if bytes[0] == b':' {
+        i += 1;
+    }
+    let dash_start = i;
+    while i < bytes.len() && bytes[i] == b'-' {
+        i += 1;
+    }
+    if i == dash_start {
+        return false;
+    }
+    if i < bytes.len() && bytes[i] == b':' {
+        i += 1;
+    }
+    i == bytes.len()
+}
+
+fn canonicalize_delimiter_cell(cell: &str) -> String {
+    let trimmed = trim_table_padding(cell);
+    if !is_delimiter_cell(trimmed) {
+        return trimmed.to_string();
+    }
+    let left = trimmed.starts_with(':');
+    let right = trimmed.ends_with(':');
+    match (left, right) {
+        (true, true) => ":---:".to_string(),
+        (true, false) => ":---".to_string(),
+        (false, true) => "---:".to_string(),
+        (false, false) => "---".to_string(),
+    }
+}
+
+fn normalize_table_row(line: &str, delimiter: bool) -> String {
+    let trimmed = trim_table_padding(line);
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let (leading, trailing, cells) = split_pipe_cells(trimmed);
+    let cells: Vec<String> = cells
+        .into_iter()
+        .map(|cell| {
+            if delimiter {
+                canonicalize_delimiter_cell(&cell)
+            } else {
+                trim_table_padding(&cell).to_string()
+            }
+        })
+        .collect();
+    let inner = cells.join(" | ");
+    match (leading, trailing) {
+        (true, true) => format!("| {inner} |"),
+        (true, false) => format!("| {inner}"),
+        (false, true) => format!("{inner} |"),
+        (false, false) => inner,
+    }
+}
+
+fn split_pipe_cells(line: &str) -> (bool, bool, Vec<String>) {
+    let leading = line.starts_with('|');
+    let trailing = line.ends_with('|') && !line.ends_with("\\|");
+    let mut cells = Vec::new();
+    let mut current = String::new();
+    let mut chars = line.chars().peekable();
+    if leading {
+        chars.next();
+    }
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            current.push(ch);
+            if let Some(next) = chars.next() {
+                current.push(next);
+            }
+            continue;
+        }
+        if ch == '|' {
+            cells.push(current);
+            current = String::new();
+            continue;
+        }
+        current.push(ch);
+    }
+    if trailing {
+        if !current.is_empty() || cells.is_empty() {
+            // Trailing pipe closes the last cell; leftover is padding after `|`.
+            if !trim_table_padding(&current).is_empty() {
+                cells.push(current);
+            }
+        }
+    } else {
+        cells.push(current);
+    }
+    (leading, trailing, cells)
 }
 
 fn walk_named<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
@@ -137,5 +301,89 @@ pub fn format_range(start: usize, end: usize) -> String {
         format!("{start}")
     } else {
         format!("{start}-{end}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hash::hash_text;
+
+    #[test]
+    fn table_padding_and_delimiter_dashes_normalize_equally() {
+        let compact = "\
+| Name | Value |
+| --- | --- |
+| foo | bar |
+";
+        let padded = "\
+| Name     | Value  |
+| -------- | ------ |
+| foo      | bar    |
+";
+        let aligned = "\
+| Name | Value |
+| --- | :--- |
+| foo | bar |
+";
+        assert_eq!(
+            normalize_markdown_table_text("pipe_table", compact),
+            normalize_markdown_table_text("pipe_table", padded)
+        );
+        assert_ne!(
+            normalize_markdown_table_text("pipe_table", compact),
+            normalize_markdown_table_text("pipe_table", aligned)
+        );
+        assert_eq!(
+            hash_node_text("pipe_table", compact),
+            hash_node_text("pipe_table", padded)
+        );
+        assert_ne!(
+            hash_node_text("pipe_table", compact),
+            hash_node_text("pipe_table", aligned)
+        );
+    }
+
+    #[test]
+    fn table_cell_content_change_is_not_normalized_away() {
+        let before = "| foo | bar |";
+        let after = "| foo | baz |";
+        assert_ne!(
+            hash_node_text("pipe_table_row", before),
+            hash_node_text("pipe_table_row", after)
+        );
+        assert_eq!(
+            hash_node_text("pipe_table_cell", "  foo  "),
+            hash_node_text("pipe_table_cell", "foo")
+        );
+        assert_ne!(
+            hash_node_text("pipe_table_cell", "foo"),
+            hash_node_text("pipe_table_cell", "bar")
+        );
+    }
+
+    #[test]
+    fn non_table_nodes_keep_existing_hash() {
+        let text = "- active\n- inactive\n";
+        assert_eq!(hash_node_text("list", text), hash_text(text));
+        assert_eq!(
+            hash_node_text("enum_declaration", "enum Status { Active }\n"),
+            hash_text("enum Status { Active }\n")
+        );
+    }
+
+    #[test]
+    fn delimiter_dash_count_is_ignored_but_colons_remain() {
+        assert_eq!(
+            canonicalize_delimiter_cell("-----"),
+            canonicalize_delimiter_cell("---")
+        );
+        assert_eq!(canonicalize_delimiter_cell(":------"), ":---");
+        assert_eq!(canonicalize_delimiter_cell("------:"), "---:");
+        assert_eq!(canonicalize_delimiter_cell(":------:"), ":---:");
+        assert_ne!(
+            canonicalize_delimiter_cell(":---"),
+            canonicalize_delimiter_cell("---:")
+        );
     }
 }
