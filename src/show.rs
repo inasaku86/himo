@@ -1,4 +1,3 @@
-use crate::anchor::AnchorStatus;
 use crate::git::{repo_relative, repo_root};
 use crate::links::{self, LinkRecord};
 use crate::resolve::{print_tags, resolve_files};
@@ -77,14 +76,8 @@ fn tags_covering_line(
     let resolved = resolve_files(repo, records, &files, false)?;
     let mut tags = BTreeSet::new();
     for item in resolved {
-        if let AnchorStatus::Unmodified {
-            start_line,
-            end_line,
-        } = item.status
-        {
-            if start_line <= line && line <= end_line {
-                tags.insert(item.record.tag.clone());
-            }
+        if item.status.covers_line(line) {
+            tags.insert(item.record.tag.clone());
         }
     }
     Ok(tags)

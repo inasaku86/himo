@@ -1,4 +1,3 @@
-use crate::anchor::AnchorStatus;
 use crate::git::{repo_relative, repo_root};
 use crate::links::{self, LinkRecord};
 use crate::resolve::resolve_files;
@@ -79,15 +78,10 @@ fn unlink_file_line(
         if item.record.tag != tag || item.record.file != rel {
             continue;
         }
-        match item.status {
-            AnchorStatus::Unmodified {
-                start_line,
-                end_line,
-            } if start_line <= line && line <= end_line => {
-                matched.insert(item.record.line());
-            }
-            AnchorStatus::Changed { .. } => drifted = true,
-            AnchorStatus::Unmodified { .. } => {}
+        if item.status.covers_line(line) {
+            matched.insert(item.record.line());
+        } else if item.status.is_changed() {
+            drifted = true;
         }
     }
 

@@ -41,7 +41,7 @@ enum Commands {
         #[arg(long)]
         lines: Option<usize>,
     },
-    /// Print a checklist of related locations after local edits.
+    /// Print a checklist of related locations after local edits, including duplicated anchors.
     Check {
         /// Diff against this Git ref instead of `HEAD`.
         #[arg(long)]
@@ -58,7 +58,7 @@ enum Commands {
         /// Tag name, `<file>:<line>`, or `<file>`. Omit to print every tag.
         target: Option<String>,
     },
-    /// Refresh hashes for changed anchors by mapping `HEAD` nodes through `git diff`.
+    /// Refresh hashes for changed anchors by mapping `HEAD` nodes through `git diff`. Ambiguous duplicates are left for a manual re-link.
     Update {
         /// Tags to refresh. Omit to update every changed link.
         tags: Vec<String>,

@@ -1,4 +1,4 @@
-use crate::anchor::locate_record;
+use crate::anchor::{format_spans, locate_record, AnchorStatus};
 use crate::fallback;
 use crate::git::{
     self, diff_file, map_span, parse_hunks, read_worktree, replacement_changed_line_count,
@@ -85,8 +85,12 @@ fn update_file(
     let parsed_now = session.parse_path(file, &worktree)?;
     let mut changed = Vec::new();
     for rec in recs {
-        if locate_record(rec, &worktree, parsed_now.as_ref())?.is_changed() {
-            changed.push(rec);
+        match locate_record(rec, &worktree, parsed_now.as_ref())? {
+            AnchorStatus::Changed { .. } => changed.push(rec),
+            AnchorStatus::Ambiguous { spans } => {
+                manual.push(ambiguous_manual_message(rec, &spans));
+            }
+            AnchorStatus::Unmodified { .. } => {}
         }
     }
     if changed.is_empty() {
@@ -120,6 +124,18 @@ fn update_file(
         }
     }
     Ok(updated)
+}
+
+fn ambiguous_manual_message(rec: &LinkRecord, spans: &[(usize, usize)]) -> String {
+    format!(
+        "{}: `{}` hash `{}` matches {} locations (lines {}); re-link `{}` on a wider unique node",
+        rec.file,
+        rec.node_kind,
+        rec.hash,
+        spans.len(),
+        format_spans(spans),
+        rec.tag
+    )
 }
 
 fn update_without_head(
