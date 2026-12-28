@@ -14,8 +14,12 @@ pub fn run(base: Option<&str>, all: bool, verbose: bool) -> Result<bool> {
         return Ok(false);
     }
 
+    // Default `himo check` (and `--all`) inspects every recorded anchor so
+    // committed edits cannot hide behind a clean `git diff HEAD`. `--base`
+    // still narrows the scan to files changed since that ref.
+    let scan_all = base.is_none();
     let linked_files: BTreeSet<&str> = records.iter().map(|r| r.file.as_str()).collect();
-    let mut scan_files: BTreeSet<String> = if all {
+    let mut scan_files: BTreeSet<String> = if scan_all {
         linked_files
             .iter()
             .map(|file| (*file).to_string())
@@ -26,9 +30,9 @@ pub fn run(base: Option<&str>, all: bool, verbose: bool) -> Result<bool> {
             .filter(|file| linked_files.contains(file.as_str()))
             .collect()
     };
-    if !all {
+    if !scan_all {
         // A committed rename or delete leaves the recorded path absent from
-        // `git diff HEAD`; still scan those linked files so check cannot exit 0.
+        // `git diff <base>`; still scan those linked files so check cannot exit 0.
         for file in &linked_files {
             if !repo.join(file).exists() {
                 scan_files.insert((*file).to_string());
@@ -43,7 +47,7 @@ pub fn run(base: Option<&str>, all: bool, verbose: bool) -> Result<bool> {
         return Ok(false);
     }
 
-    let changed_status = resolve_files(&repo, &records, &scan_files, all)?;
+    let changed_status = resolve_files(&repo, &records, &scan_files, scan_all)?;
     let tags_needing_attention: BTreeSet<&str> = changed_status
         .iter()
         .filter(|item| item.status.needs_attention())
@@ -61,7 +65,7 @@ pub fn run(base: Option<&str>, all: bool, verbose: bool) -> Result<bool> {
         .filter(|r| tags_needing_attention.contains(r.tag.as_str()))
         .map(|r| r.file.clone())
         .collect();
-    let resolved = resolve_files(&repo, &records, &peer_files, all)?;
+    let resolved = resolve_files(&repo, &records, &peer_files, scan_all)?;
     print_tags(
         resolved,
         Some(&tags_needing_attention),

@@ -1978,7 +1978,24 @@ fn committed_edit_check_all_verbose_keeps_lines_and_snippets() {
     write(repo.path(), "docs/billing.md", BILLING_PENDING);
     commit_all(repo.path(), "edit");
 
-    run_check_clean(repo.path(), &["check"]);
+    let default_plain = run_check_drift(repo.path(), &["check"]);
+    assert!(
+        default_plain.contains("docs/billing.md:4-7"),
+        "{default_plain}"
+    );
+    assert!(default_plain.contains("  changed"), "{default_plain}");
+
+    let default_verbose = run_check_drift(repo.path(), &["check", "-v"]);
+    assert!(
+        default_verbose.contains("docs/billing.md:4-7"),
+        "{default_verbose}"
+    );
+    assert!(default_verbose.contains("    before:"), "{default_verbose}");
+    assert!(default_verbose.contains("    after:"), "{default_verbose}");
+    assert!(
+        !default_verbose.contains("all unchanged"),
+        "committed drift must not print a clean summary:\n{default_verbose}"
+    );
 
     let plain = run_check_drift(repo.path(), &["check", "--all"]);
     assert!(plain.contains("docs/billing.md:4-7"), "{plain}");
@@ -2674,4 +2691,219 @@ fn unlinked_infers_kinds_and_stays_silent_when_complete() {
         &["unlinked", "docs/items.md", "--kind", "list_item"],
     );
     assert!(explicit.contains("gamma"), "{explicit}");
+}
+
+const STATUS_UNION_TS: &str = "type Status = 'waiting' | 'starting' | 'in_game';\n";
+const STATUS_UNION_TS_APPENDED: &str =
+    "type Status = 'waiting' | 'starting' | 'in_game' | 'zzz';\n";
+
+#[test]
+fn nested_union_type_link_catches_appended_member() {
+    let repo = init_repo();
+    write(repo.path(), "src/status.ts", STATUS_UNION_TS);
+    commit_all(repo.path(), "init");
+
+    let linked = run_ok(
+        repo.path(),
+        &[
+            "link",
+            "status.union",
+            "src/status.ts:1",
+            "--kind",
+            "union_type",
+        ],
+    );
+    assert!(
+        linked.contains("linked status.union  src/status.ts  union_type  "),
+        "{linked}"
+    );
+    commit_all(repo.path(), "link");
+
+    write(repo.path(), "src/status.ts", STATUS_UNION_TS_APPENDED);
+    let check = run_check_drift(repo.path(), &["check", "--all", "-v"]);
+    assert!(check.contains("  changed"), "{check}");
+    assert!(
+        check.contains("'waiting' | 'starting' | 'in_game'"),
+        "snippet must show the full union, not an inner fragment:\n{check}"
+    );
+    assert!(
+        check.contains("'waiting' | 'starting' | 'in_game' | 'zzz'"),
+        "{check}"
+    );
+}
+
+const DUP_MODULE_TF: &str = "\
+module \"backend\" {
+  timeout = \"3600s\"
+}
+
+module \"frontend\" {
+  timeout = \"3600s\"
+}
+";
+
+const DUP_MODULE_TF_UNRELATED: &str = "\
+module \"backend\" {
+  timeout = \"3600s\"
+  cpu_idle = true
+}
+
+module \"frontend\" {
+  timeout = \"3600s\"
+}
+";
+
+const DUP_INTERFACE_TS: &str = "\
+export interface ScheduledGame {
+  status: string;
+}
+
+export interface OtherGame {
+  status: string;
+}
+";
+
+const DUP_INTERFACE_TS_UNRELATED: &str = "\
+export interface ScheduledGame {
+  status: string;
+  // keep in sync with the lobby
+  round: number;
+}
+
+export interface OtherGame {
+  status: string;
+}
+";
+
+const DUP_INTERFACE_TS_RENAMED: &str = "\
+export interface ScheduledGameRenamed {
+  status: string;
+}
+
+export interface OtherGame {
+  status: string;
+}
+";
+
+#[test]
+fn scoped_anchor_ignores_unrelated_block_edits() {
+    let repo = init_repo();
+    write(repo.path(), "infra/main.tf", DUP_MODULE_TF);
+    write(repo.path(), "src/admin.ts", DUP_INTERFACE_TS);
+    commit_all(repo.path(), "init");
+
+    let tf = run_ok(
+        repo.path(),
+        &[
+            "link",
+            "tf.backend",
+            "infra/main.tf:2",
+            "--kind",
+            "attribute",
+        ],
+    );
+    assert!(tf.contains("  block:"), "{tf}");
+    let ts = run_ok(
+        repo.path(),
+        &[
+            "link",
+            "game.status",
+            "src/admin.ts:2",
+            "--kind",
+            "property_signature",
+        ],
+    );
+    assert!(
+        ts.contains("  interface_declaration:") || ts.contains("  export_statement:"),
+        "{ts}"
+    );
+    commit_all(repo.path(), "link");
+
+    write(repo.path(), "infra/main.tf", DUP_MODULE_TF_UNRELATED);
+    write(repo.path(), "src/admin.ts", DUP_INTERFACE_TS_UNRELATED);
+    run_check_clean(repo.path(), &["check", "--all"]);
+    let verbose = run(repo.path(), &["check", "--all", "-v"]);
+    assert_eq!(verbose.status.code(), Some(0), "{:?}", verbose);
+    let stdout = String::from_utf8_lossy(&verbose.stdout);
+    assert!(stdout.contains("all unchanged"), "{stdout}");
+}
+
+#[test]
+fn scoped_header_rename_reports_scope_changed() {
+    let repo = init_repo();
+    write(repo.path(), "src/admin.ts", DUP_INTERFACE_TS);
+    commit_all(repo.path(), "init");
+    run_ok(
+        repo.path(),
+        &[
+            "link",
+            "game.status",
+            "src/admin.ts:2",
+            "--kind",
+            "property_signature",
+        ],
+    );
+    commit_all(repo.path(), "link");
+
+    write(repo.path(), "src/admin.ts", DUP_INTERFACE_TS_RENAMED);
+    let check = run_check_drift(repo.path(), &["check", "-v"]);
+    assert!(check.contains("  changed"), "{check}");
+    assert!(check.contains("scope changed"), "{check}");
+    assert!(check.contains("interface ScheduledGame"), "{check}");
+    assert!(check.contains("interface ScheduledGameRenamed"), "{check}");
+    assert!(
+        !check.contains("    before:\n      status: string;\n    after:\n      status: string;"),
+        "identical leaf snippets must not hide a scope rename:\n{check}"
+    );
+}
+
+#[test]
+fn default_check_catches_committed_edit_without_all() {
+    let repo = init_repo();
+    write(repo.path(), "docs/billing.md", BILLING);
+    commit_all(repo.path(), "init");
+    link_kind(repo.path(), "user.status", "docs/billing.md:5", "list");
+    commit_all(repo.path(), "link");
+
+    write(repo.path(), "docs/billing.md", BILLING_PENDING);
+    commit_all(repo.path(), "edit");
+
+    let plain = run_check_drift(repo.path(), &["check"]);
+    assert!(plain.contains("docs/billing.md"), "{plain}");
+    assert!(plain.contains("  changed"), "{plain}");
+
+    let verbose = run_check_drift(repo.path(), &["check", "-v"]);
+    assert!(verbose.contains("  changed"), "{verbose}");
+    assert!(verbose.contains("    before:"), "{verbose}");
+    assert!(verbose.contains("    after:"), "{verbose}");
+    assert!(
+        !verbose.contains("all unchanged"),
+        "plain check -v must not claim a clean tree after a committed edit:\n{verbose}"
+    );
+}
+
+#[test]
+fn link_match_binds_node_covering_full_matched_text() {
+    let repo = init_repo();
+    write(repo.path(), "infra/main.tf", DUP_MODULE_TF);
+    commit_all(repo.path(), "init");
+
+    let linked = run_ok(
+        repo.path(),
+        &[
+            "link",
+            "tf.timeout",
+            "infra/main.tf",
+            "--match",
+            "timeout = \"3600s\"",
+        ],
+    );
+    assert!(
+        linked.contains("  attribute  "),
+        "match must bind the attribute covering the full assignment, not an inner literal:\n{linked}"
+    );
+    assert!(!linked.contains("  template_literal  "), "{linked}");
+    let links = read_links(repo.path());
+    assert!(links.contains("  attribute  "), "{links}");
+    assert!(!links.contains("  template_literal  "), "{links}");
 }

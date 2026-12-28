@@ -4,7 +4,10 @@ use crate::claim::{hit_matches_claimed_span, unique_unmodified_hits};
 use crate::fallback;
 use crate::git::{diff_from, map_span, parse_hunks, read_worktree, rename_map, resolve_rename};
 use crate::links::{self, LinkRecord};
-use crate::parse::{self, format_range, hit_preview, overlap_lines};
+use crate::parse::{
+    self, enclosing_ancestor_of_kind, find_kind_scope_hash, format_range, hit_preview,
+    overlap_lines, scope_header_for_hit,
+};
 use anyhow::Result;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -210,13 +213,30 @@ pub fn print_tags<'a>(
 fn print_changed_snippet(repo: &Path, record: &LinkRecord, status: &AnchorStatus) {
     let before = head_anchor_text(repo, record).ok().flatten();
     let after = worktree_anchor_text(repo, record, status).ok().flatten();
-    if let Some(text) = before {
-        println!("    before:");
-        print_indented_snippet(&text);
-    }
-    if let Some(text) = after {
-        println!("    after:");
-        print_indented_snippet(&text);
+    if record.scope.is_some()
+        && before
+            .as_ref()
+            .zip(after.as_ref())
+            .is_some_and(|(left, right)| left == right)
+    {
+        println!("    scope changed");
+        if let Some((scope_before, scope_after)) =
+            scope_headers(repo, record, status).ok().flatten()
+        {
+            println!("    before:");
+            print_indented_snippet(&scope_before);
+            println!("    after:");
+            print_indented_snippet(&scope_after);
+        }
+    } else {
+        if let Some(text) = before {
+            println!("    before:");
+            print_indented_snippet(&text);
+        }
+        if let Some(text) = after {
+            println!("    after:");
+            print_indented_snippet(&text);
+        }
     }
     if crate::git::show_head(repo, &record.file)
         .ok()
@@ -225,6 +245,60 @@ fn print_changed_snippet(repo: &Path, record: &LinkRecord, status: &AnchorStatus
     {
         print_unclaimed_candidates(repo, record);
     }
+}
+
+fn scope_headers(
+    repo: &Path,
+    record: &LinkRecord,
+    status: &AnchorStatus,
+) -> Result<Option<(String, String)>> {
+    let Some(scope) = &record.scope else {
+        return Ok(None);
+    };
+    let Some(baseline) = find_baseline(repo, record)? else {
+        return Ok(None);
+    };
+    let Some(parsed_before) = parse::parse_file(&record.file, &baseline.source)? else {
+        return Ok(None);
+    };
+    let before_scopes = find_kind_scope_hash(&parsed_before, &scope.kind, &scope.hash)?;
+    let Some(before_scope) = before_scopes.first() else {
+        return Ok(None);
+    };
+    let before = scope_header_for_hit(&parsed_before, before_scope);
+
+    let Some(source) = read_worktree(repo, &record.file)? else {
+        return Ok(None);
+    };
+    let Some(parsed_after) = parse::parse_file(&record.file, &source)? else {
+        return Ok(None);
+    };
+    let after = mapped_scope_header(record, status, &parsed_after, &scope.kind)
+        .unwrap_or_else(|| scope.kind.clone());
+    Ok(Some((before, after)))
+}
+
+fn mapped_scope_header(
+    record: &LinkRecord,
+    status: &AnchorStatus,
+    parsed: &parse::ParsedFile,
+    scope_kind: &str,
+) -> Option<String> {
+    let AnchorStatus::Changed {
+        start_line: Some(start),
+        end_line: Some(end),
+    } = status
+    else {
+        return None;
+    };
+    let hits = parse::all_named_hits(parsed).ok()?;
+    let leaf = hits.iter().find(|hit| {
+        hit.kind == record.node_kind
+            && hit.hash == record.hash
+            && overlap_lines(hit.start_line, hit.end_line, *start, *end) > 0
+    })?;
+    let ancestor = enclosing_ancestor_of_kind(parsed, leaf, scope_kind).ok()??;
+    Some(scope_header_for_hit(parsed, &ancestor))
 }
 
 const CANDIDATE_CAP: usize = 5;
@@ -340,7 +414,7 @@ fn worktree_anchor_text(
         (
             std::cmp::Reverse(overlap),
             span.abs_diff(mapped),
-            hit.end_byte - hit.start_byte,
+            std::cmp::Reverse(hit.end_byte - hit.start_byte),
         )
     });
     if let Some(hit) = same_kind.first() {

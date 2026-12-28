@@ -1,6 +1,8 @@
 use crate::fallback;
 use crate::links::LinkRecord;
-use crate::parse::{find_kind_hash, find_kind_hash_inside, format_range, NodeHit, ParsedFile};
+use crate::parse::{
+    find_kind_hash, find_kind_hash_inside, find_kind_scope_hash, format_range, NodeHit, ParsedFile,
+};
 use anyhow::Result;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -76,7 +78,7 @@ pub fn locate_hits(record: &LinkRecord, parsed: &ParsedFile) -> Result<Vec<NodeH
     let Some(scope) = &record.scope else {
         return find_kind_hash(parsed, &record.node_kind, &record.hash);
     };
-    let scopes = find_kind_hash(parsed, &scope.kind, &scope.hash)?;
+    let scopes = find_kind_scope_hash(parsed, &scope.kind, &scope.hash)?;
     match scopes.as_slice() {
         [] => Ok(Vec::new()),
         [scope_hit] => find_kind_hash_inside(parsed, &record.node_kind, &record.hash, scope_hit),
@@ -101,7 +103,7 @@ pub fn locate_hits(record: &LinkRecord, parsed: &ParsedFile) -> Result<Vec<NodeH
 
 pub fn locate_unique_hit(record: &LinkRecord, parsed: &ParsedFile) -> Result<Option<NodeHit>> {
     if let Some(scope) = &record.scope {
-        let scopes = find_kind_hash(parsed, &scope.kind, &scope.hash)?;
+        let scopes = find_kind_scope_hash(parsed, &scope.kind, &scope.hash)?;
         if scopes.len() != 1 {
             return Ok(None);
         }
@@ -129,7 +131,7 @@ pub fn locate_record(
         return Ok(AnchorStatus::changed());
     };
     if let Some(scope) = &record.scope {
-        let scopes = find_kind_hash(parsed, &scope.kind, &scope.hash)?;
+        let scopes = find_kind_scope_hash(parsed, &scope.kind, &scope.hash)?;
         match scopes.as_slice() {
             [] => return Ok(AnchorStatus::changed()),
             [_] => {}
@@ -326,7 +328,7 @@ resource \"aws_instance\" \"prod\" {
             hash: leaf.hash.clone(),
             scope: Some(crate::links::Scope {
                 kind: scope.kind.clone(),
-                hash: scope.hash.clone(),
+                hash: scope.scope_hash.clone(),
             }),
         };
         assert_eq!(
@@ -352,6 +354,27 @@ resource \"aws_instance\" \"prod\" {
         assert!(locate_record(&record, edited, Some(&parsed_edited))
             .unwrap()
             .is_changed());
+
+        let unrelated = "\
+resource \"aws_instance\" \"staging\" {
+  timeout = \"3600s\"
+  cpu_idle = true
+}
+
+resource \"aws_instance\" \"prod\" {
+  timeout = \"3600s\"
+}
+";
+        let parsed_unrelated = parse_file("infra/main.tf", unrelated)
+            .unwrap()
+            .expect("terraform grammar");
+        assert_eq!(
+            locate_record(&record, unrelated, Some(&parsed_unrelated)).unwrap(),
+            AnchorStatus::Unmodified {
+                start_line: 2,
+                end_line: 2,
+            }
+        );
     }
 
     #[test]
