@@ -1,10 +1,11 @@
 use crate::anchor::{locate_record, AnchorStatus};
-use crate::fallback;
 use crate::git::{self, repo_relative, repo_root};
 use crate::grammar::language_for_path;
-use crate::link::{join_kind_ranges, link_lines, parse_target, record_for_hit};
+use crate::link::link_lines;
 use crate::links::{self, LinkRecord};
 use crate::parse::{enclosing_hits, ParseSession};
+use crate::scope::{join_kind_ranges, record_for_hit};
+use crate::target::{ensure_line_in_source, parse_target, validate_link_flags};
 use anyhow::{anyhow, bail, Result};
 
 pub fn run(
@@ -15,22 +16,14 @@ pub fn run(
     scope: Option<&str>,
 ) -> Result<()> {
     links::validate_tag(tag)?;
-    if kind.is_some() && lines.is_some() {
-        bail!("pass only one of --kind or --lines");
-    }
-    if scope.is_some() && lines.is_some() {
-        bail!("--scope cannot be combined with --lines");
-    }
+    validate_link_flags(kind, lines, scope)?;
 
     let repo = repo_root()?;
     let (file, line) = parse_target(target)?;
     let rel = repo_relative(&repo, &file)?;
     let source =
         git::read_worktree(&repo, &rel)?.ok_or_else(|| anyhow!("file not found: {rel}"))?;
-    let line_count = fallback::normalized_lines(&source).len().max(1);
-    if line == 0 || line > line_count {
-        bail!("{rel}:{line} is outside the file (1-{line_count})");
-    }
+    ensure_line_in_source(&rel, &source, line)?;
 
     let path = crate::links_path(&repo);
     let mut records = links::load_links(&path)?;

@@ -1,4 +1,4 @@
-use crate::anchor::{locate_record, AnchorStatus};
+use crate::claim::{span_covers_hit, unmodified_line_spans};
 use crate::git::{self, repo_relative, repo_root};
 use crate::links::{self, LinkRecord};
 use crate::parse::{all_named_hits, format_range, hit_preview, ParseSession, ParsedFile};
@@ -25,22 +25,10 @@ pub fn run(file: &str, kind: Option<&str>) -> Result<()> {
     let file_records: Vec<&LinkRecord> =
         records.iter().filter(|record| record.file == rel).collect();
     let kinds = select_kinds(&parsed, &file_records, kind)?;
-    let covered = unmodified_spans(&file_records, &source, Some(&parsed))?;
+    let covered = unmodified_line_spans(&file_records, &source, Some(&parsed))?;
     let hits = all_named_hits(&parsed)?;
 
-    let mut rows = Vec::new();
-    for hit in hits {
-        if !kinds.contains(&hit.kind) {
-            continue;
-        }
-        if covered
-            .iter()
-            .any(|(start, end)| *start <= hit.start_line && hit.end_line <= *end)
-        {
-            continue;
-        }
-        rows.push(hit);
-    }
+    let mut rows = uncovered_hits(hits, &kinds, &covered);
     rows.sort_by_key(|hit| {
         (
             hit.start_line,
@@ -62,6 +50,17 @@ pub fn run(file: &str, kind: Option<&str>) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn uncovered_hits(
+    hits: Vec<crate::parse::NodeHit>,
+    kinds: &BTreeSet<String>,
+    covered: &[(usize, usize)],
+) -> Vec<crate::parse::NodeHit> {
+    hits.into_iter()
+        .filter(|hit| kinds.contains(&hit.kind))
+        .filter(|hit| !span_covers_hit(covered, hit))
+        .collect()
 }
 
 fn select_kinds(
@@ -96,22 +95,4 @@ fn select_kinds(
     bail!(
         "no AST records in `links` for this file; pass --kind <node_kind>. kinds in file: {listed}"
     );
-}
-
-fn unmodified_spans(
-    records: &[&LinkRecord],
-    source: &str,
-    parsed: Option<&ParsedFile>,
-) -> Result<Vec<(usize, usize)>> {
-    let mut spans = Vec::new();
-    for record in records {
-        if let AnchorStatus::Unmodified {
-            start_line,
-            end_line,
-        } = locate_record(record, source, parsed)?
-        {
-            spans.push((start_line, end_line));
-        }
-    }
-    Ok(spans)
 }

@@ -1,17 +1,19 @@
 use crate::anchor::{format_spans, locate_record, locate_unique_hit, AnchorStatus};
+use crate::baseline::find_baseline;
+use crate::claim::{claimed_unmodified, hit_is_claimed, ClaimedAnchor};
 use crate::fallback;
 use crate::git::{
-    self, diff_file, diff_texts, map_span, parse_hunks, read_worktree, recent_commits, rename_map,
-    replacement_changed_line_count, repo_root, resolve_rename, show_blob, show_head,
+    self, diff_file, diff_texts, map_span, parse_hunks, read_worktree, rename_map, repo_root,
+    resolve_rename, show_head,
 };
 use crate::links::{self, LinkRecord, Scope};
 use crate::parse::{
     all_named_hits, enclosing_ancestor_of_kind, find_kind_hash, find_kind_hash_inside,
-    format_range, hit_preview, NodeHit, ParseSession, ParsedFile,
+    format_range, hit_preview, overlap_lines, strictly_inside, NodeHit, ParseSession, ParsedFile,
 };
+use crate::prompt;
 use anyhow::Result;
 use std::collections::BTreeSet;
-use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 
 pub fn run(tags: &[String]) -> Result<()> {
@@ -149,21 +151,11 @@ fn sync_renamed_or_deleted(
 ) -> Result<usize> {
     let map = rename_map(repo, None).unwrap_or_default();
     let Some(new_path) = resolve_rename(&map, file).map(str::to_string) else {
-        for rec in recs {
-            manual.push(format!(
-                "{}: file deleted; re-link `{}` manually",
-                rec.file, rec.tag
-            ));
-        }
+        push_deleted_messages(recs, manual);
         return Ok(0);
     };
     let Some(worktree) = read_worktree(repo, &new_path)? else {
-        for rec in recs {
-            manual.push(format!(
-                "{}: file deleted; re-link `{}` manually",
-                rec.file, rec.tag
-            ));
-        }
+        push_deleted_messages(recs, manual);
         return Ok(0);
     };
 
@@ -207,6 +199,15 @@ fn sync_renamed_or_deleted(
     Ok(updated)
 }
 
+fn push_deleted_messages(recs: &[&LinkRecord], manual: &mut Vec<String>) {
+    for rec in recs {
+        manual.push(format!(
+            "{}: file deleted; re-link `{}` manually",
+            rec.file, rec.tag
+        ));
+    }
+}
+
 fn remap_renamed_record(
     repo: &Path,
     original: &LinkRecord,
@@ -216,8 +217,7 @@ fn remap_renamed_record(
     claimed: &[ClaimedAnchor],
     session: &mut ParseSession,
 ) -> Result<LinkRecord, String> {
-    let Some((baseline_src, _)) = rename_baseline(repo, original).map_err(|e| e.to_string())?
-    else {
+    let Some(baseline) = find_baseline(repo, original).map_err(|e| e.to_string())? else {
         return match resolve_unclaimed_candidate(relocated, None, parsed_now, claimed, true)? {
             Some(new_rec) => Ok(new_rec),
             None => Err(format!(
@@ -226,13 +226,13 @@ fn remap_renamed_record(
             )),
         };
     };
-    let hunks = parse_hunks(&diff_texts(&baseline_src, worktree).map_err(|e| e.to_string())?);
+    let hunks = parse_hunks(&diff_texts(&baseline.source, worktree).map_err(|e| e.to_string())?);
     let parsed_head = session
-        .parse_path(&relocated.file, &baseline_src)
+        .parse_path(&relocated.file, &baseline.source)
         .map_err(|e| e.to_string())?;
     match refresh_record(
         relocated,
-        &baseline_src,
+        &baseline.source,
         worktree,
         parsed_head.as_ref(),
         parsed_now,
@@ -251,38 +251,6 @@ fn remap_renamed_record(
             Err(candidate_msg) => Err(candidate_msg),
         },
     }
-}
-
-fn rename_baseline(repo: &Path, record: &LinkRecord) -> Result<Option<(String, Option<String>)>> {
-    let mut session = ParseSession::new()?;
-    let head_src = show_head(repo, &record.file)?;
-    if let Some(head_src) = head_src.as_ref() {
-        if source_has_hash(&mut session, record, head_src)? {
-            return Ok(Some((head_src.clone(), None)));
-        }
-    }
-    for commit in recent_commits(repo, &record.file, 20)? {
-        let Some(source) = show_blob(repo, &commit, &record.file)? else {
-            continue;
-        };
-        if head_src.as_ref() == Some(&source) {
-            continue;
-        }
-        if source_has_hash(&mut session, record, &source)? {
-            return Ok(Some((source, Some(commit))));
-        }
-    }
-    Ok(None)
-}
-
-fn source_has_hash(session: &mut ParseSession, record: &LinkRecord, source: &str) -> Result<bool> {
-    if let Some(n) = record.is_lines_fallback() {
-        return Ok(!fallback::find_windows(source, n, &record.hash).is_empty());
-    }
-    let Some(parsed) = session.parse_path(&record.file, source)? else {
-        return Ok(false);
-    };
-    Ok(!locate_record(record, source, Some(&parsed))?.is_changed())
 }
 
 fn replace_record(next: &mut [LinkRecord], old: &LinkRecord, new_rec: LinkRecord) -> bool {
@@ -304,44 +272,6 @@ fn ambiguous_manual_message(rec: &LinkRecord, spans: &[(usize, usize)]) -> Strin
         format_spans(spans),
         rec.tag
     )
-}
-
-#[derive(Clone)]
-struct ClaimedAnchor {
-    record: LinkRecord,
-    hit: Option<NodeHit>,
-}
-
-fn claimed_unmodified(
-    records: &[LinkRecord],
-    file: &str,
-    worktree: &str,
-    parsed_now: Option<&ParsedFile>,
-) -> Result<Vec<ClaimedAnchor>> {
-    let mut claimed = Vec::new();
-    for rec in records.iter().filter(|r| r.file == file) {
-        if matches!(
-            locate_record(rec, worktree, parsed_now)?,
-            AnchorStatus::Unmodified { .. }
-        ) {
-            let hit = parsed_now.and_then(|parsed| locate_unique_hit(rec, parsed).ok().flatten());
-            claimed.push(ClaimedAnchor {
-                record: rec.clone(),
-                hit,
-            });
-        }
-    }
-    Ok(claimed)
-}
-
-fn hit_is_claimed(hit: &NodeHit, claimed: &[ClaimedAnchor]) -> bool {
-    claimed.iter().any(|claimed| {
-        if let Some(claimed_hit) = &claimed.hit {
-            claimed_hit.start_byte == hit.start_byte && claimed_hit.end_byte == hit.end_byte
-        } else {
-            claimed.record.node_kind == hit.kind && claimed.record.hash == hit.hash
-        }
-    })
 }
 
 fn unclaimed_same_kind(
@@ -500,14 +430,14 @@ fn resolve_unclaimed_candidate(
         let scopes = find_kind_hash(parsed_now, &scope.kind, &scope.hash)
             .map_err(|e| format!("{}: {e}", rec.file))?;
         if let [scope_hit] = scopes.as_slice() {
-            unclaimed.retain(|hit| crate::parse::strictly_inside(scope_hit, hit));
+            unclaimed.retain(|hit| strictly_inside(scope_hit, hit));
         }
     }
     match unclaimed.as_slice() {
         [hit] => Ok(Some(refreshed_record(rec, parsed_now, hit)?)),
         [] => Ok(None),
         many => {
-            if io::stdin().is_terminal() && io::stdout().is_terminal() {
+            if prompt::both_stdio_tty() {
                 match pick_candidate_interactive(rec, parsed_head, parsed_now, many) {
                     Ok(Some(hit)) => Ok(Some(refreshed_record(rec, parsed_now, &hit)?)),
                     Ok(None) => Err(candidate_manual_message(rec, parsed_now, many, not_in_head)),
@@ -585,11 +515,7 @@ fn pick_candidate_interactive(
             hit_preview(parsed_now, hit)
         );
     }
-    print!("Select [0 to skip]: ");
-    io::stdout().flush()?;
-    let mut buf = String::new();
-    io::stdin().read_line(&mut buf)?;
-    let trimmed = buf.trim();
+    let trimmed = prompt::read_line("Select [0 to skip]: ")?;
     if trimmed.is_empty() || trimmed == "0" {
         return Ok(None);
     }
@@ -649,6 +575,17 @@ fn refresh_record(
         ));
     };
 
+    let new_hit = pick_mapped_hit(rec, parsed_head, parsed_now, mapped_start, mapped_end)?;
+    refreshed_record(rec, parsed_now, &new_hit)
+}
+
+fn pick_mapped_hit(
+    rec: &LinkRecord,
+    parsed_head: &ParsedFile,
+    parsed_now: &ParsedFile,
+    mapped_start: usize,
+    mapped_end: usize,
+) -> Result<NodeHit, String> {
     let head_hits = all_named_hits(parsed_head).map_err(|e| format!("{}: {e}", rec.file))?;
     let candidates = all_named_hits(parsed_now).map_err(|e| format!("{}: {e}", rec.file))?;
     let overlapping: Vec<_> = candidates
@@ -696,7 +633,22 @@ fn refresh_record(
     // If the mapped node still has a hash that already existed on a *different*
     // HEAD node of the same kind, the original node was deleted and a sibling
     // slid into its place.
-    if new_hit.hash != rec.hash
+    if mapped_hash_belongs_to_other_head_node(rec, parsed_head, &head_hits, &new_hit) {
+        return Err(format!(
+            "{}: `{}` ({}) was deleted; re-link `{}` manually",
+            rec.file, rec.node_kind, rec.tag, rec.tag
+        ));
+    }
+    Ok(new_hit)
+}
+
+fn mapped_hash_belongs_to_other_head_node(
+    rec: &LinkRecord,
+    parsed_head: &ParsedFile,
+    head_hits: &[NodeHit],
+    new_hit: &NodeHit,
+) -> bool {
+    new_hit.hash != rec.hash
         && head_hits.iter().any(|h| {
             h.kind == rec.node_kind
                 && h.hash == new_hit.hash
@@ -704,17 +656,9 @@ fn refresh_record(
                     find_kind_hash(parsed_head, &scope.kind, &scope.hash)
                         .ok()
                         .and_then(|scopes| scopes.into_iter().next())
-                        .is_some_and(|scope_hit| crate::parse::strictly_inside(&scope_hit, h))
+                        .is_some_and(|scope_hit| strictly_inside(&scope_hit, h))
                 })
         })
-    {
-        return Err(format!(
-            "{}: `{}` ({}) was deleted; re-link `{}` manually",
-            rec.file, rec.node_kind, rec.tag, rec.tag
-        ));
-    }
-
-    refreshed_record(rec, parsed_now, &new_hit)
 }
 
 fn refresh_lines(
@@ -737,7 +681,7 @@ fn refresh_lines(
             rec.file, rec.tag
         ));
     };
-    if replacement_changed_line_count(old_start, old_end, hunks) {
+    if git::replacement_changed_line_count(old_start, old_end, hunks) {
         return Err(format!(
             "{}: lines:{n} window for `{}` overlaps an ambiguous edit; re-link manually",
             rec.file, rec.tag
@@ -765,37 +709,14 @@ fn refresh_lines(
     })
 }
 
-fn overlap_lines(a0: usize, a1: usize, b0: usize, b1: usize) -> usize {
-    let start = a0.max(b0);
-    let end = a1.min(b1);
-    if end < start {
-        0
-    } else {
-        end - start + 1
-    }
-}
-
-fn span_contains(outer: &NodeHit, inner: &NodeHit) -> bool {
-    outer.start_byte <= inner.start_byte
-        && inner.end_byte <= outer.end_byte
-        && (outer.start_byte < inner.start_byte || inner.end_byte < outer.end_byte)
-}
-
 fn has_sibling_overlap(hits: &[NodeHit]) -> bool {
-    for i in 0..hits.len() {
-        for j in (i + 1)..hits.len() {
-            if !span_contains(&hits[i], &hits[j]) && !span_contains(&hits[j], &hits[i]) {
-                return true;
-            }
-        }
-    }
-    false
+    has_sibling_overlap_refs(&hits.iter().collect::<Vec<_>>())
 }
 
 fn has_sibling_overlap_refs(hits: &[&NodeHit]) -> bool {
     for i in 0..hits.len() {
         for j in (i + 1)..hits.len() {
-            if !span_contains(hits[i], hits[j]) && !span_contains(hits[j], hits[i]) {
+            if !strictly_inside(hits[i], hits[j]) && !strictly_inside(hits[j], hits[i]) {
                 return true;
             }
         }

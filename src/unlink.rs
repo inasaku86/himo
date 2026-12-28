@@ -1,7 +1,8 @@
 use crate::anchor::format_location;
-use crate::git::{repo_relative, repo_root};
+use crate::git::repo_root;
 use crate::links::{self, LinkRecord};
 use crate::resolve::resolve_files;
+use crate::target::{normalize_path, parse_file_line};
 use anyhow::{bail, Result};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -136,17 +137,4 @@ fn unlink_file_line(
 
 fn kind_matches(record: &LinkRecord, kind: Option<&str>) -> bool {
     kind.is_none_or(|want| record.node_kind == want)
-}
-
-fn parse_file_line(target: &str) -> Option<(String, usize)> {
-    let (file, line) = target.rsplit_once(':')?;
-    if file.is_empty() {
-        return None;
-    }
-    let line = line.parse().ok()?;
-    Some((file.to_string(), line))
-}
-
-fn normalize_path(repo: &Path, file: &str) -> String {
-    repo_relative(repo, file).unwrap_or_else(|_| file.replace('\\', "/"))
 }

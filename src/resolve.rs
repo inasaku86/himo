@@ -1,28 +1,21 @@
 use crate::anchor::{format_location, locate_record, locate_unique_hit, AnchorStatus};
+use crate::baseline::find_baseline;
+use crate::claim::{hit_matches_claimed_span, unique_unmodified_hits};
 use crate::fallback;
-use crate::git::{
-    diff_from, map_span, parse_hunks, read_worktree, recent_commits, rename_map, resolve_rename,
-    show_blob, show_head,
-};
+use crate::git::{diff_from, map_span, parse_hunks, read_worktree, rename_map, resolve_rename};
 use crate::links::{self, LinkRecord};
-use crate::parse::{self, format_range, hit_preview};
+use crate::parse::{self, format_range, hit_preview, overlap_lines};
 use anyhow::Result;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 const SNIPPET_LINE_CAP: usize = 12;
-const HISTORY_LIMIT: usize = 20;
 
 pub struct Resolved<'a> {
     pub record: &'a LinkRecord,
     pub status: AnchorStatus,
     pub renamed_to: Option<String>,
-}
-
-struct Baseline {
-    source: String,
-    rev: Option<String>,
 }
 
 pub fn resolve_files<'a>(
@@ -32,56 +25,7 @@ pub fn resolve_files<'a>(
     parallel: bool,
 ) -> Result<Vec<Resolved<'a>>> {
     let renames = rename_map(repo, None).unwrap_or_default();
-    let resolve_one = |file: &String| -> Result<Vec<Resolved<'a>>> {
-        let recs: Vec<&LinkRecord> = records.iter().filter(|r| r.file == *file).collect();
-        let Some(source) = read_worktree(repo, file)? else {
-            let renamed_to = resolve_rename(&renames, file).map(str::to_string);
-            return Ok(recs
-                .into_iter()
-                .map(|record| Resolved {
-                    record,
-                    status: AnchorStatus::changed(),
-                    renamed_to: renamed_to.clone(),
-                })
-                .collect());
-        };
-        let needs_ast = recs.iter().any(|r| r.is_lines_fallback().is_none());
-        let parsed = if needs_ast {
-            parse::parse_file(file, &source)?
-        } else {
-            None
-        };
-        let mut statuses = Vec::new();
-        let mut any_changed = false;
-        for record in &recs {
-            let status = locate_record(record, &source, parsed.as_ref())?;
-            any_changed |= status.is_changed();
-            statuses.push(status);
-        }
-        let mapped = if any_changed {
-            map_changed_file(repo, file, &recs, &statuses)?
-        } else {
-            vec![None; recs.len()]
-        };
-        Ok(recs
-            .into_iter()
-            .zip(statuses)
-            .zip(mapped)
-            .map(|((record, mut status), span)| {
-                if let (true, Some((start_line, end_line))) = (status.is_changed(), span) {
-                    status = AnchorStatus::Changed {
-                        start_line: Some(start_line),
-                        end_line: Some(end_line),
-                    };
-                }
-                Resolved {
-                    record,
-                    status,
-                    renamed_to: None,
-                }
-            })
-            .collect())
-    };
+    let resolve_one = |file: &String| resolve_one_file(repo, records, file, &renames);
 
     let nested: Vec<Result<Vec<Resolved<'a>>>> = if parallel {
         files.par_iter().map(resolve_one).collect()
@@ -93,6 +37,62 @@ pub fn resolve_files<'a>(
         all.extend(chunk?);
     }
     Ok(all)
+}
+
+fn resolve_one_file<'a>(
+    repo: &Path,
+    records: &'a [LinkRecord],
+    file: &str,
+    renames: &std::collections::HashMap<String, String>,
+) -> Result<Vec<Resolved<'a>>> {
+    let recs: Vec<&LinkRecord> = records.iter().filter(|r| r.file == file).collect();
+    let Some(source) = read_worktree(repo, file)? else {
+        let renamed_to = resolve_rename(renames, file).map(str::to_string);
+        return Ok(recs
+            .into_iter()
+            .map(|record| Resolved {
+                record,
+                status: AnchorStatus::changed(),
+                renamed_to: renamed_to.clone(),
+            })
+            .collect());
+    };
+    let needs_ast = recs.iter().any(|r| r.is_lines_fallback().is_none());
+    let parsed = if needs_ast {
+        parse::parse_file(file, &source)?
+    } else {
+        None
+    };
+    let mut statuses = Vec::new();
+    let mut any_changed = false;
+    for record in &recs {
+        let status = locate_record(record, &source, parsed.as_ref())?;
+        any_changed |= status.is_changed();
+        statuses.push(status);
+    }
+    let mapped = if any_changed {
+        map_changed_file(repo, file, &recs, &statuses)?
+    } else {
+        vec![None; recs.len()]
+    };
+    Ok(recs
+        .into_iter()
+        .zip(statuses)
+        .zip(mapped)
+        .map(|((record, mut status), span)| {
+            if let (true, Some((start_line, end_line))) = (status.is_changed(), span) {
+                status = AnchorStatus::Changed {
+                    start_line: Some(start_line),
+                    end_line: Some(end_line),
+                };
+            }
+            Resolved {
+                record,
+                status,
+                renamed_to: None,
+            }
+        })
+        .collect())
 }
 
 fn map_changed_file(
@@ -146,49 +146,6 @@ fn map_changed_span(
         return Ok(None);
     };
     Ok(map_span(old.start_line, old.end_line, hunks))
-}
-
-fn find_baseline(repo: &Path, record: &LinkRecord) -> Result<Option<Baseline>> {
-    let mut session = parse::ParseSession::new()?;
-    let head_src = show_head(repo, &record.file)?;
-    if let Some(head_src) = head_src.as_ref() {
-        if source_has_hash(&mut session, &record.file, head_src, record)? {
-            return Ok(Some(Baseline {
-                source: head_src.clone(),
-                rev: None,
-            }));
-        }
-    }
-    for commit in recent_commits(repo, &record.file, HISTORY_LIMIT)? {
-        let Some(source) = show_blob(repo, &commit, &record.file)? else {
-            continue;
-        };
-        if head_src.as_ref() == Some(&source) {
-            continue;
-        }
-        if source_has_hash(&mut session, &record.file, &source, record)? {
-            return Ok(Some(Baseline {
-                source,
-                rev: Some(commit),
-            }));
-        }
-    }
-    Ok(None)
-}
-
-fn source_has_hash(
-    session: &mut parse::ParseSession,
-    file: &str,
-    source: &str,
-    record: &LinkRecord,
-) -> Result<bool> {
-    if let Some(n) = record.is_lines_fallback() {
-        return Ok(!fallback::find_windows(source, n, &record.hash).is_empty());
-    }
-    let Some(parsed) = session.parse_path(file, source)? else {
-        return Ok(false);
-    };
-    Ok(!locate_record(record, source, Some(&parsed))?.is_changed())
 }
 
 pub fn group_by_tag<'a>(resolved: Vec<Resolved<'a>>) -> BTreeMap<&'a str, Vec<Resolved<'a>>> {
@@ -261,7 +218,11 @@ fn print_changed_snippet(repo: &Path, record: &LinkRecord, status: &AnchorStatus
         println!("    after:");
         print_indented_snippet(&text);
     }
-    if show_head(repo, &record.file).ok().flatten().is_none() {
+    if crate::git::show_head(repo, &record.file)
+        .ok()
+        .flatten()
+        .is_none()
+    {
         print_unclaimed_candidates(repo, record);
     }
 }
@@ -281,30 +242,14 @@ fn print_unclaimed_candidates(repo: &Path, record: &LinkRecord) {
     let Ok(records) = links::load_links(&crate::links_path(repo)) else {
         return;
     };
-    let mut claimed = Vec::new();
-    for other in records.iter().filter(|other| other.file == record.file) {
-        if matches!(
-            locate_record(other, &source, Some(&parsed)),
-            Ok(AnchorStatus::Unmodified { .. })
-        ) {
-            claimed.push(other);
-        }
-    }
-    let claimed_hits: Vec<_> = claimed
-        .iter()
-        .filter_map(|other| locate_unique_hit(other, &parsed).ok().flatten())
-        .collect();
+    let claimed_hits = unique_unmodified_hits(&records, &record.file, &source, &parsed);
     let Ok(hits) = parse::all_named_hits(&parsed) else {
         return;
     };
     let mut candidates: Vec<_> = hits
         .into_iter()
         .filter(|hit| hit.kind == record.node_kind)
-        .filter(|hit| {
-            !claimed_hits.iter().any(|claimed_hit| {
-                claimed_hit.start_byte == hit.start_byte && claimed_hit.end_byte == hit.end_byte
-            })
-        })
+        .filter(|hit| !hit_matches_claimed_span(hit, &claimed_hits))
         .collect();
     if candidates.is_empty() {
         return;
@@ -415,14 +360,4 @@ fn slice_lines(source: &str, start: usize, end: usize) -> String {
 
 fn slice_bytes(source: &str, start: usize, end: usize) -> String {
     source.get(start..end).unwrap_or("").to_string()
-}
-
-fn overlap_lines(a0: usize, a1: usize, b0: usize, b1: usize) -> usize {
-    let start = a0.max(b0);
-    let end = a1.min(b1);
-    if end < start {
-        0
-    } else {
-        end - start + 1
-    }
 }

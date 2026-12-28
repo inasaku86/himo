@@ -1,14 +1,19 @@
 use crate::fallback;
 use crate::git::{self, repo_relative, repo_root};
 use crate::grammar::language_for_path;
-use crate::links::{self, LinkRecord, Scope};
+use crate::links::{self, LinkRecord};
 use crate::parse::{
-    enclosing_ancestors, enclosing_hits, find_kind_hash, find_kind_hash_inside, format_range,
-    kind_hash_matches, NodeHit, ParseSession, ParsedFile,
+    enclosing_hits, format_range, kind_hash_matches, NodeHit, ParseSession, ParsedFile,
 };
+use crate::prompt::{self, parse_usize_or_default};
+use crate::scope::{
+    auto_scope_kind, find_enclosing_kind, format_candidates, format_candidates_or_kinds,
+    pick_narrowest_scopable, record_for_hit,
+};
+use crate::target::{ensure_line_in_source, parse_target, validate_link_flags};
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::HashMap;
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, Read};
 use std::path::Path;
 
 pub fn run(
@@ -39,18 +44,20 @@ pub fn run_batch(path: &str) -> Result<()> {
         }
     }
     if !errors.is_empty() {
-        errors.sort_by_key(|msg| {
-            msg.strip_prefix("line ")
-                .and_then(|rest| rest.split(':').next())
-                .and_then(|n| n.parse::<usize>().ok())
-                .unwrap_or(usize::MAX)
-        });
+        errors.sort_by_key(|msg| batch_error_line(msg));
         bail!(
             "batch link failed; `links` was not modified:\n{}",
             errors.join("\n")
         );
     }
     write_records(&repo, records, true)
+}
+
+fn batch_error_line(msg: &str) -> usize {
+    msg.strip_prefix("line ")
+        .and_then(|rest| rest.split(':').next())
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(usize::MAX)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -109,20 +116,6 @@ pub fn run_match(
         records.push(record);
     }
     write_records(&repo, records, true)
-}
-
-fn validate_link_flags(
-    kind: Option<&str>,
-    lines: Option<usize>,
-    scope: Option<&str>,
-) -> Result<()> {
-    if kind.is_some() && lines.is_some() {
-        bail!("pass only one of --kind or --lines");
-    }
-    if scope.is_some() && lines.is_some() {
-        bail!("--scope cannot be combined with --lines");
-    }
-    Ok(())
 }
 
 fn validate_match_tag(tag: &str) -> Result<()> {
@@ -341,10 +334,7 @@ impl<'a> Resolver<'a> {
         let rel = repo_relative(self.repo, &file)?;
         self.ensure_loaded(&rel)?;
         let cached = self.files.get(&rel).expect("cached file");
-        let line_count = fallback::normalized_lines(&cached.source).len().max(1);
-        if line == 0 || line > line_count {
-            bail!("{rel}:{line} is outside the file (1-{line_count})");
-        }
+        ensure_line_in_source(&rel, &cached.source, line)?;
         resolve_cached(tag, &rel, cached, line, kind, lines, scope, interactive)
     }
 
@@ -370,39 +360,12 @@ impl<'a> Resolver<'a> {
                 },
             ));
         }
-        let Some(parsed) = cached.parsed.as_ref() else {
-            if kind.is_some() {
-                bail!(
-                    "no Tree-sitter grammar available for {rel}; use --lines <N> or omit --kind to fall back"
-                );
-            }
-            if scope.is_some() {
-                bail!("--scope requires a Tree-sitter AST node; {rel} has no grammar");
-            }
-            bail!("{rel}: grammar unavailable; pass --lines <N> to link a sliding window");
-        };
+        let parsed = require_parsed_for_match(cached, rel, kind, scope)?;
         let hits = enclosing_hits(parsed, line)?;
         if hits.is_empty() {
             bail!("no AST nodes enclose {rel}:{line}");
         }
-        let chosen = if let Some(kind) = kind {
-            hits.iter()
-                .find(|hit| hit.kind == kind)
-                .cloned()
-                .ok_or_else(|| {
-                    anyhow!(
-                        "no enclosing `{kind}` node at {rel}:{line}; candidates:\n{}",
-                        format_candidates(parsed, &hits).unwrap_or_else(|_| join_kinds(&hits))
-                    )
-                })?
-        } else {
-            pick_narrowest_scopable(parsed, &hits)?.ok_or_else(|| {
-                anyhow!(
-                    "no unique or auto-scopable node covers {rel}:{line}; candidates:\n{}",
-                    format_candidates(parsed, &hits).unwrap_or_else(|_| join_kinds(&hits))
-                )
-            })?
-        };
+        let chosen = select_match_hit(parsed, &hits, rel, line, kind)?;
         let record = record_for_hit("", rel, parsed, &chosen, scope)?;
         Ok((
             record,
@@ -432,6 +395,49 @@ struct NodeKey {
     kind: String,
     start_byte: usize,
     end_byte: usize,
+}
+
+fn require_parsed_for_match<'a>(
+    cached: &'a CachedFile,
+    rel: &str,
+    kind: Option<&str>,
+    scope: Option<&str>,
+) -> Result<&'a ParsedFile> {
+    if let Some(parsed) = cached.parsed.as_ref() {
+        return Ok(parsed);
+    }
+    if kind.is_some() {
+        bail!(
+            "no Tree-sitter grammar available for {rel}; use --lines <N> or omit --kind to fall back"
+        );
+    }
+    if scope.is_some() {
+        bail!("--scope requires a Tree-sitter AST node; {rel} has no grammar");
+    }
+    bail!("{rel}: grammar unavailable; pass --lines <N> to link a sliding window");
+}
+
+fn select_match_hit(
+    parsed: &ParsedFile,
+    hits: &[NodeHit],
+    rel: &str,
+    line: usize,
+    kind: Option<&str>,
+) -> Result<NodeHit> {
+    if let Some(kind) = kind {
+        return find_enclosing_kind(hits, kind).cloned().ok_or_else(|| {
+            anyhow!(
+                "no enclosing `{kind}` node at {rel}:{line}; candidates:\n{}",
+                format_candidates_or_kinds(parsed, hits)
+            )
+        });
+    }
+    pick_narrowest_scopable(parsed, hits)?.ok_or_else(|| {
+        anyhow!(
+            "no unique or auto-scopable node covers {rel}:{line}; candidates:\n{}",
+            format_candidates_or_kinds(parsed, hits)
+        )
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -471,19 +477,6 @@ fn resolve_cached(
     }
 }
 
-fn pick_narrowest_scopable(parsed: &ParsedFile, hits: &[NodeHit]) -> Result<Option<NodeHit>> {
-    for hit in hits {
-        let matches = kind_hash_matches(parsed, hit)?;
-        if matches == 1 {
-            return Ok(Some(hit.clone()));
-        }
-        if auto_scope_kind(parsed, hit)?.is_some() {
-            return Ok(Some(hit.clone()));
-        }
-    }
-    Ok(None)
-}
-
 fn write_records(repo: &Path, records: Vec<LinkRecord>, summary: bool) -> Result<()> {
     let path = crate::links_path(repo);
     let mut existing = links::load_links(&path)?;
@@ -518,19 +511,6 @@ fn write_records(repo: &Path, records: Vec<LinkRecord>, summary: bool) -> Result
         }
     }
     Ok(())
-}
-
-pub(crate) fn parse_target(target: &str) -> Result<(String, usize)> {
-    let (file, line) = target
-        .rsplit_once(':')
-        .ok_or_else(|| anyhow!("target must be <file>:<line>, got `{target}`"))?;
-    let line: usize = line
-        .parse()
-        .with_context(|| format!("invalid line number in `{target}`"))?;
-    if file.is_empty() {
-        bail!("target must be <file>:<line>, got `{target}`");
-    }
-    Ok((file.to_string(), line))
 }
 
 pub(crate) fn link_lines(
@@ -574,16 +554,13 @@ fn link_ast(
         bail!("no AST nodes enclose {file}:{line}");
     }
     let chosen = if let Some(kind) = kind {
-        hits.iter()
-            .find(|h| h.kind == kind)
-            .cloned()
-            .ok_or_else(|| {
-                anyhow!(
-                    "no enclosing `{kind}` node at {file}:{line}; candidates:\n{}",
-                    format_candidates(parsed, &hits).unwrap_or_else(|_| join_kinds(&hits))
-                )
-            })?
-    } else if interactive && io::stdin().is_terminal() {
+        find_enclosing_kind(&hits, kind).cloned().ok_or_else(|| {
+            anyhow!(
+                "no enclosing `{kind}` node at {file}:{line}; candidates:\n{}",
+                format_candidates_or_kinds(parsed, &hits)
+            )
+        })?
+    } else if interactive && prompt::stdin_is_tty() {
         pick_interactive(file, line, parsed, &hits)?
     } else {
         bail!(
@@ -593,179 +570,6 @@ fn link_ast(
     };
 
     record_for_hit(tag, file, parsed, &chosen, scope)
-}
-
-pub(crate) fn record_for_hit(
-    tag: &str,
-    file: &str,
-    parsed: &ParsedFile,
-    chosen: &NodeHit,
-    scope: Option<&str>,
-) -> Result<LinkRecord> {
-    let resolved = resolve_scope(parsed, file, chosen, scope)?;
-    Ok(LinkRecord {
-        tag: tag.to_string(),
-        file: file.to_string(),
-        node_kind: chosen.kind.clone(),
-        hash: chosen.hash.clone(),
-        scope: resolved,
-    })
-}
-
-pub(crate) fn resolve_scope(
-    parsed: &ParsedFile,
-    file: &str,
-    chosen: &NodeHit,
-    requested: Option<&str>,
-) -> Result<Option<Scope>> {
-    let global = find_kind_hash(parsed, &chosen.kind, &chosen.hash)?;
-    if requested.is_none() && global.len() == 1 {
-        return Ok(None);
-    }
-    let ancestors = enclosing_ancestors(parsed, chosen)?;
-    if let Some(want) = requested {
-        let ancestor = ancestors
-            .iter()
-            .find(|ancestor| ancestor.kind == want)
-            .ok_or_else(|| {
-                anyhow!(
-                    "no enclosing `{want}` node around ({}, {}) in {file}",
-                    chosen.kind,
-                    chosen.hash
-                )
-            })?;
-        return scope_if_unique(parsed, file, chosen, ancestor, true);
-    }
-    if global.len() <= 1 {
-        return Ok(None);
-    }
-    for ancestor in &ancestors {
-        if let Some(scope) = scope_if_unique(parsed, file, chosen, ancestor, false)? {
-            return Ok(Some(scope));
-        }
-    }
-    bail!(
-        "({}, {}) is not unique in {file} ({} matches) and no unique enclosing scope disambiguates it",
-        chosen.kind,
-        chosen.hash,
-        global.len()
-    );
-}
-
-fn scope_if_unique(
-    parsed: &ParsedFile,
-    file: &str,
-    chosen: &NodeHit,
-    ancestor: &NodeHit,
-    required: bool,
-) -> Result<Option<Scope>> {
-    let scope_matches = find_kind_hash(parsed, &ancestor.kind, &ancestor.hash)?;
-    if scope_matches.len() != 1 {
-        if required {
-            bail!(
-                "scope ({}, {}) is not unique in {file} ({} matches)",
-                ancestor.kind,
-                ancestor.hash,
-                scope_matches.len()
-            );
-        }
-        return Ok(None);
-    }
-    let inside = find_kind_hash_inside(parsed, &chosen.kind, &chosen.hash, ancestor)?;
-    if inside.len() != 1 {
-        if required {
-            bail!(
-                "({}, {}) is not unique inside scope {}:{} in {file} ({} matches)",
-                chosen.kind,
-                chosen.hash,
-                ancestor.kind,
-                ancestor.hash,
-                inside.len()
-            );
-        }
-        return Ok(None);
-    }
-    Ok(Some(Scope {
-        kind: ancestor.kind.clone(),
-        hash: ancestor.hash.clone(),
-    }))
-}
-
-pub(crate) fn auto_scope_kind(parsed: &ParsedFile, hit: &NodeHit) -> Result<Option<String>> {
-    let global = kind_hash_matches(parsed, hit)?;
-    if global == 1 {
-        return Ok(None);
-    }
-    match resolve_scope(parsed, "", hit, None) {
-        Ok(Some(scope)) => Ok(Some(scope.kind)),
-        Ok(None) => Ok(None),
-        Err(_) => Ok(None),
-    }
-}
-
-pub(crate) fn join_kinds(hits: &[NodeHit]) -> String {
-    hits.iter()
-        .map(|h| h.kind.as_str())
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-pub(crate) fn join_kind_ranges(hits: &[NodeHit]) -> String {
-    hits.iter()
-        .map(|h| format!("{}:{}", h.kind, format_range(h.start_line, h.end_line)))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-pub(crate) fn format_candidates(parsed: &ParsedFile, hits: &[NodeHit]) -> Result<String> {
-    let mut rows = Vec::new();
-    for hit in hits {
-        let matches = kind_hash_matches(parsed, hit)?;
-        let scoped = if matches == 1 {
-            None
-        } else {
-            auto_scope_kind(parsed, hit)?
-        };
-        let uniqueness = if matches == 1 {
-            "[unique]".to_string()
-        } else if let Some(kind) = &scoped {
-            format!("[unique via scope {kind}]")
-        } else {
-            format!("[{matches} matches]")
-        };
-        rows.push((
-            matches != 1 && scoped.is_none(),
-            format!(
-                "  {}:{}  {uniqueness}",
-                hit.kind,
-                format_range(hit.start_line, hit.end_line)
-            ),
-        ));
-    }
-    rows.sort_by_key(|(not_unique, _)| *not_unique);
-    Ok(rows
-        .into_iter()
-        .map(|(_, line)| line)
-        .collect::<Vec<_>>()
-        .join("\n"))
-}
-
-fn read_tty_line(prompt: &str) -> Result<String> {
-    print!("{prompt}");
-    io::stdout().flush()?;
-    let mut buf = String::new();
-    io::stdin().read_line(&mut buf)?;
-    Ok(buf.trim().to_string())
-}
-
-fn parse_usize_or_default(trimmed: &str, default: usize, invalid: &str) -> Result<usize> {
-    if trimmed.is_empty() {
-        Ok(default)
-    } else {
-        trimmed
-            .parse::<usize>()
-            .with_context(|| format!("{invalid} `{trimmed}`"))
-    }
 }
 
 fn pick_interactive(
@@ -796,7 +600,7 @@ fn pick_interactive(
             format_range(hit.start_line, hit.end_line)
         );
     }
-    let trimmed = read_tty_line("Select [1]: ")?;
+    let trimmed = prompt::read_line("Select [1]: ")?;
     let idx = parse_usize_or_default(&trimmed, 1, "invalid selection")?;
     hits.get(idx.saturating_sub(1))
         .cloned()
@@ -809,9 +613,9 @@ fn pick_lines_fallback(file: &str, line: usize) -> Result<usize> {
     } else {
         "unsupported extension"
     };
-    if io::stdin().is_terminal() {
+    if prompt::stdin_is_tty() {
         println!("{file}: {reason}; falling back to lines:N");
-        let trimmed = read_tty_line(&format!("Window size N starting at line {line} [1]: "))?;
+        let trimmed = prompt::read_line(&format!("Window size N starting at line {line} [1]: "))?;
         parse_usize_or_default(&trimmed, 1, "invalid N")
     } else {
         bail!("{file}: {reason}; pass --lines <N> to link a sliding window");
