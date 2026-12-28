@@ -120,7 +120,10 @@ fn hash_for(links: &str, tag: &str, file: &str, kind: &str) -> String {
         .lines()
         .find(|line| {
             let cols: Vec<_> = line.split_whitespace().collect();
-            cols.len() == 4 && cols[0] == tag && cols[1] == file && cols[2] == kind
+            (cols.len() == 4 || cols.len() == 5)
+                && cols[0] == tag
+                && cols[1] == file
+                && cols[2] == kind
         })
         .unwrap_or_else(|| panic!("missing {tag} {file} {kind} in:\n{links}"))
         .split_whitespace()
@@ -393,7 +396,7 @@ fn check_base_all_and_peer_ranges() {
 }
 
 #[test]
-fn update_rewrites_hash_after_edit() {
+fn sync_rewrites_hash_after_edit() {
     let repo = init_repo();
     write(repo.path(), "docs/billing.md", BILLING);
     write(repo.path(), "docs/screen.md", SCREEN);
@@ -407,8 +410,8 @@ fn update_rewrites_hash_after_edit() {
     let check_before = run_check_drift(repo.path(), &["check"]);
     assert!(check_before.contains("  changed"), "{check_before}");
 
-    let update_out = run_ok(repo.path(), &["update"]);
-    assert!(update_out.contains("updated"), "{update_out}");
+    let sync_out = run_ok(repo.path(), &["sync"]);
+    assert!(sync_out.contains("synced"), "{sync_out}");
     let after = read_links(repo.path());
     assert_ne!(before, after);
 
@@ -416,7 +419,7 @@ fn update_rewrites_hash_after_edit() {
 }
 
 #[test]
-fn update_deleted_node_leaves_links_and_reports() {
+fn sync_deleted_node_leaves_links_and_reports() {
     let repo = init_repo();
     write(repo.path(), "docs/billing.md", BILLING);
     commit_all(repo.path(), "init");
@@ -431,7 +434,7 @@ fn update_deleted_node_leaves_links_and_reports() {
 
     write(repo.path(), "docs/billing.md", BILLING_WITHOUT_ACTIVE);
 
-    let output = run(repo.path(), &["update"]);
+    let output = run(repo.path(), &["sync"]);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -445,7 +448,7 @@ fn update_deleted_node_leaves_links_and_reports() {
 }
 
 #[test]
-fn update_moved_file_reports_manual_relink() {
+fn sync_moved_file_reports_manual_relink() {
     let repo = init_repo();
     write(repo.path(), "docs/billing.md", BILLING);
     commit_all(repo.path(), "init");
@@ -459,7 +462,7 @@ fn update_moved_file_reports_manual_relink() {
     )
     .unwrap();
 
-    let output = run(repo.path(), &["update"]);
+    let output = run(repo.path(), &["sync"]);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -506,7 +509,7 @@ fn lines_fallback_for_unsupported_extension() {
     assert!(out.contains("notes/contract.txt"), "{out}");
     assert!(out.contains("docs/screen.md:"), "{out}");
 
-    run_ok(repo.path(), &["update"]);
+    run_ok(repo.path(), &["sync"]);
     run_check_clean(repo.path(), &["check"]);
 }
 
@@ -532,7 +535,7 @@ fn links_file_is_sorted() {
 }
 
 #[test]
-fn wasm_terraform_link_check_and_update() {
+fn wasm_terraform_link_check_and_sync() {
     let repo = init_repo();
     write(repo.path(), "infra/main.tf", MAIN_TF);
     write(repo.path(), "docs/billing.md", BILLING);
@@ -554,8 +557,8 @@ fn wasm_terraform_link_check_and_update() {
     assert!(check_before.contains("docs/billing.md:"), "{check_before}");
 
     let before = read_links(repo.path());
-    let update_out = run_ok(repo.path(), &["update"]);
-    assert!(update_out.contains("updated"), "{update_out}");
+    let sync_out = run_ok(repo.path(), &["sync"]);
+    assert!(sync_out.contains("synced"), "{sync_out}");
     let after = read_links(repo.path());
     assert_ne!(before, after);
     assert!(after.contains("  block  "), "{after}");
@@ -746,7 +749,7 @@ fn pending_list_item_hash() -> String {
 }
 
 #[test]
-fn update_does_not_rebind_when_line_is_inserted_before_linked_item() {
+fn sync_does_not_rebind_when_line_is_inserted_before_linked_item() {
     let repo = init_repo();
     write(repo.path(), "docs/billing.md", BILLING);
     commit_all(repo.path(), "init");
@@ -774,12 +777,12 @@ fn update_does_not_rebind_when_line_is_inserted_before_linked_item() {
     );
     run_check_clean(repo.path(), &["check"]);
 
-    let update = run(repo.path(), &["update"]);
+    let sync = run(repo.path(), &["sync"]);
     assert!(
-        update.status.success(),
+        sync.status.success(),
         "stdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&update.stdout),
-        String::from_utf8_lossy(&update.stderr)
+        String::from_utf8_lossy(&sync.stdout),
+        String::from_utf8_lossy(&sync.stderr)
     );
     let after = read_links(repo.path());
     assert_eq!(
@@ -799,7 +802,7 @@ fn update_does_not_rebind_when_line_is_inserted_before_linked_item() {
 }
 
 #[test]
-fn update_does_not_rebind_when_inserted_line_precedes_edited_item() {
+fn sync_does_not_rebind_when_inserted_line_precedes_edited_item() {
     let repo = init_repo();
     write(repo.path(), "docs/billing.md", BILLING);
     commit_all(repo.path(), "init");
@@ -827,7 +830,7 @@ fn update_does_not_rebind_when_inserted_line_precedes_edited_item() {
     let check = run_check_drift(repo.path(), &["check"]);
     assert!(check.contains("[user.status.inactive]"), "{check}");
 
-    let update = run(repo.path(), &["update"]);
+    let sync = run(repo.path(), &["sync"]);
     let after = read_links(repo.path());
     let current = hash_for(
         &after,
@@ -837,9 +840,9 @@ fn update_does_not_rebind_when_inserted_line_precedes_edited_item() {
     );
     assert_ne!(
         current, pending,
-        "update must not re-bind to the inserted sibling:\n{after}"
+        "sync must not re-bind to the inserted sibling:\n{after}"
     );
-    if update.status.success() {
+    if sync.status.success() {
         assert_ne!(current, original, "{after}");
         let shown = run_ok(repo.path(), &["show", "user.status.inactive"]);
         assert!(
@@ -847,17 +850,17 @@ fn update_does_not_rebind_when_inserted_line_precedes_edited_item() {
             "updated anchor should stay on the edited item, got:\n{shown}"
         );
     } else {
-        let stderr = String::from_utf8_lossy(&update.stderr);
+        let stderr = String::from_utf8_lossy(&sync.stderr);
         assert!(
             stderr.contains("re-link") || stderr.contains("manual"),
             "{stderr}"
         );
-        assert_eq!(after, before, "failed update must leave links unchanged");
+        assert_eq!(after, before, "failed sync must leave links unchanged");
     }
 }
 
 #[test]
-fn update_does_not_rebind_lines_fallback_to_inserted_line() {
+fn sync_does_not_rebind_lines_fallback_to_inserted_line() {
     let repo = init_repo();
     write(
         repo.path(),
@@ -884,7 +887,7 @@ fn update_does_not_rebind_lines_fallback_to_inserted_line() {
         "notes/contract.txt",
         "alpha\nbravo\nINSERTED\ncharlie\ndelta\n",
     );
-    run_ok(repo.path(), &["update"]);
+    run_ok(repo.path(), &["sync"]);
     let after = read_links(repo.path());
     assert_eq!(
         hash_for(&after, "notes.block", "notes/contract.txt", "lines:1"),
@@ -898,7 +901,7 @@ fn update_does_not_rebind_lines_fallback_to_inserted_line() {
         "notes/contract.txt",
         "alpha\nbravo\nINSERTED\nCHARLIE\ndelta\n",
     );
-    let update = run(repo.path(), &["update"]);
+    let sync = run(repo.path(), &["sync"]);
     let after_edit = read_links(repo.path());
     let current = hash_for(&after_edit, "notes.block", "notes/contract.txt", "lines:1");
     let inserted_hash = {
@@ -923,7 +926,7 @@ fn update_does_not_rebind_lines_fallback_to_inserted_line() {
         )
     };
     assert_ne!(current, inserted_hash, "{after_edit}");
-    if !update.status.success() {
+    if !sync.status.success() {
         assert_eq!(after_edit, after);
     }
 }
@@ -953,7 +956,7 @@ fn check_detects_untracked_linked_file() {
 }
 
 #[test]
-fn update_specific_tag_leaves_other_drifted_tags() {
+fn sync_specific_tag_leaves_other_drifted_tags() {
     let repo = init_repo();
     write(repo.path(), "docs/billing.md", BILLING);
     write(repo.path(), "docs/screen.md", SCREEN);
@@ -967,8 +970,8 @@ fn update_specific_tag_leaves_other_drifted_tags() {
     write(repo.path(), "docs/billing.md", BILLING_PENDING);
     write(repo.path(), "docs/screen.md", SCREEN_PENDING);
 
-    let update_out = run_ok(repo.path(), &["update", "user.status"]);
-    assert!(update_out.contains("updated"), "{update_out}");
+    let sync_out = run_ok(repo.path(), &["sync", "user.status"]);
+    assert!(sync_out.contains("synced"), "{sync_out}");
     let after = read_links(repo.path());
     assert_eq!(
         hash_for(&after, "screen.status", "docs/screen.md", "list"),
@@ -985,7 +988,7 @@ fn update_specific_tag_leaves_other_drifted_tags() {
 }
 
 #[test]
-fn update_unknown_tag_errors_without_writing_links() {
+fn sync_unknown_tag_errors_without_writing_links() {
     let repo = init_repo();
     write(repo.path(), "docs/billing.md", BILLING);
     commit_all(repo.path(), "init");
@@ -994,7 +997,7 @@ fn update_unknown_tag_errors_without_writing_links() {
     write(repo.path(), "docs/billing.md", BILLING_PENDING);
     let before = read_links(repo.path());
 
-    let output = run(repo.path(), &["update", "no.such.tag"]);
+    let output = run(repo.path(), &["sync", "no.such.tag"]);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("unknown tag"), "{stderr}");
@@ -1315,7 +1318,7 @@ fn check_verbose_truncates_long_changed_nodes() {
 }
 
 #[test]
-fn update_untracked_file_with_unique_kind_rewrites_hash() {
+fn sync_untracked_file_with_unique_kind_rewrites_hash() {
     let repo = init_repo();
     write(repo.path(), "README.md", "seed\n");
     commit_all(repo.path(), "init");
@@ -1332,15 +1335,15 @@ fn update_untracked_file_with_unique_kind_rewrites_hash() {
         "# Draft\n\n- active\n- inactive\n- pending\n",
     );
 
-    let update_out = run_ok(repo.path(), &["update"]);
-    assert!(update_out.contains("updated"), "{update_out}");
+    let sync_out = run_ok(repo.path(), &["sync"]);
+    assert!(sync_out.contains("synced"), "{sync_out}");
     let after = read_links(repo.path());
     assert_ne!(before, after);
     run_check_clean(repo.path(), &["check"]);
 }
 
 #[test]
-fn update_untracked_file_with_multiple_kinds_requires_manual_relink() {
+fn sync_untracked_file_with_multiple_kinds_requires_manual_relink() {
     let repo = init_repo();
     write(repo.path(), "README.md", "seed\n");
     commit_all(repo.path(), "init");
@@ -1357,7 +1360,7 @@ fn update_untracked_file_with_multiple_kinds_requires_manual_relink() {
         "# Draft\n\n- active\n- inactive\n- pending\n\n## Other\n\n- retry once\n- retry twice\n",
     );
 
-    let output = run(repo.path(), &["update"]);
+    let output = run(repo.path(), &["sync"]);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("not in HEAD"), "{stderr}");
@@ -1375,7 +1378,7 @@ fn update_untracked_file_with_multiple_kinds_requires_manual_relink() {
 }
 
 #[test]
-fn update_untracked_lines_fallback_requires_manual_relink() {
+fn sync_untracked_lines_fallback_requires_manual_relink() {
     let repo = init_repo();
     write(repo.path(), "README.md", "seed\n");
     commit_all(repo.path(), "init");
@@ -1387,7 +1390,7 @@ fn update_untracked_lines_fallback_requires_manual_relink() {
     let before = read_links(repo.path());
     write(repo.path(), "notes/draft.txt", "alpha\nbravo\nCHARLIE\n");
 
-    let output = run(repo.path(), &["update"]);
+    let output = run(repo.path(), &["sync"]);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("not in HEAD"), "{stderr}");
@@ -1405,7 +1408,7 @@ fn markdown_table_padding_does_not_change_hash() {
 
     write(repo.path(), "docs/table.md", TABLE_PADDED);
     run_check_clean(repo.path(), &["check"]);
-    run_ok(repo.path(), &["update"]);
+    run_ok(repo.path(), &["sync"]);
     assert_eq!(read_links(repo.path()), before);
 }
 
@@ -1483,14 +1486,14 @@ fn exercise_unborn_linked_file(repo: &Path, file: &str) {
     assert!(shown.contains(file), "{shown}");
 
     let before = read_links(repo);
-    let update_out = run_ok(repo, &["update"]);
-    assert!(update_out.contains("updated"), "{update_out}");
+    let sync_out = run_ok(repo, &["sync"]);
+    assert!(sync_out.contains("synced"), "{sync_out}");
     assert_ne!(read_links(repo), before);
     run_check_clean(repo, &["check"]);
 }
 
 #[test]
-fn unborn_head_untracked_file_check_show_and_update() {
+fn unborn_head_untracked_file_check_show_and_sync() {
     let repo = init_repo();
     assert_unborn_head(repo.path());
     write(repo.path(), "docs/draft.md", UNBORN_DRAFT);
@@ -1498,7 +1501,7 @@ fn unborn_head_untracked_file_check_show_and_update() {
 }
 
 #[test]
-fn unborn_head_staged_file_check_show_and_update() {
+fn unborn_head_staged_file_check_show_and_sync() {
     let repo = init_repo();
     assert_unborn_head(repo.path());
     write(repo.path(), "docs/draft.md", UNBORN_DRAFT);
@@ -1588,12 +1591,9 @@ fn ast_anchor_duplicated_in_same_file_is_ambiguous() {
     assert!(shown_line.contains("[spec.item]"), "{shown_line}");
     assert!(shown_line.contains("ambiguous"), "{shown_line}");
 
-    let update = run(repo.path(), &["update"]);
-    assert!(
-        !update.status.success(),
-        "update must refuse a guessed rewrite"
-    );
-    let stderr = String::from_utf8_lossy(&update.stderr);
+    let sync = run(repo.path(), &["sync"]);
+    assert!(!sync.status.success(), "sync must refuse a guessed rewrite");
+    let stderr = String::from_utf8_lossy(&sync.stderr);
     assert!(stderr.contains("manual re-link"), "{stderr}");
     assert!(stderr.contains("matches 2 locations"), "{stderr}");
     assert!(
@@ -1651,9 +1651,9 @@ fn lines_fallback_duplicated_in_same_file_is_ambiguous() {
     let shown_line = run_ok(repo.path(), &["show", "notes/contract.txt:4"]);
     assert!(shown_line.contains("[notes.block]"), "{shown_line}");
 
-    let update = run(repo.path(), &["update"]);
-    assert!(!update.status.success());
-    let stderr = String::from_utf8_lossy(&update.stderr);
+    let sync = run(repo.path(), &["sync"]);
+    assert!(!sync.status.success());
+    let stderr = String::from_utf8_lossy(&sync.stderr);
     assert!(stderr.contains("manual re-link"), "{stderr}");
     assert!(stderr.contains("matches 2 locations"), "{stderr}");
     assert!(
@@ -1706,7 +1706,7 @@ const UNCOMMITTED_TABLE_EDIT: &str = "\
 ";
 
 #[test]
-fn update_uncommitted_list_rows_excludes_claimed_unchanged_siblings() {
+fn sync_uncommitted_list_rows_excludes_claimed_unchanged_siblings() {
     let repo = init_repo();
     write(repo.path(), "README.md", "seed\n");
     commit_all(repo.path(), "init");
@@ -1719,8 +1719,8 @@ fn update_uncommitted_list_rows_excludes_claimed_unchanged_siblings() {
     let hash_c = hash_for(&before, "row.c", "docs/rows.md", "list_item");
 
     write(repo.path(), "docs/rows.md", UNCOMMITTED_ROWS_EDIT);
-    let update_out = run_ok(repo.path(), &["update"]);
-    assert!(update_out.contains("updated 1 link(s)"), "{update_out}");
+    let sync_out = run_ok(repo.path(), &["sync"]);
+    assert!(sync_out.contains("synced 1 link(s)"), "{sync_out}");
     let after = read_links(repo.path());
     assert_eq!(
         hash_for(&after, "row.a", "docs/rows.md", "list_item"),
@@ -1738,7 +1738,7 @@ fn update_uncommitted_list_rows_excludes_claimed_unchanged_siblings() {
 }
 
 #[test]
-fn update_uncommitted_table_rows_excludes_claimed_unchanged_siblings() {
+fn sync_uncommitted_table_rows_excludes_claimed_unchanged_siblings() {
     let repo = init_repo();
     write(repo.path(), "README.md", "seed\n");
     commit_all(repo.path(), "init");
@@ -1749,8 +1749,8 @@ fn update_uncommitted_table_rows_excludes_claimed_unchanged_siblings() {
     let before = read_links(repo.path());
 
     write(repo.path(), "docs/table.md", UNCOMMITTED_TABLE_EDIT);
-    let update_out = run_ok(repo.path(), &["update"]);
-    assert!(update_out.contains("updated 1 link(s)"), "{update_out}");
+    let sync_out = run_ok(repo.path(), &["sync"]);
+    assert!(sync_out.contains("synced 1 link(s)"), "{sync_out}");
     let after = read_links(repo.path());
     assert_eq!(
         hash_for(&after, "cell.foo", "docs/table.md", "pipe_table_row"),
@@ -1764,7 +1764,7 @@ fn update_uncommitted_table_rows_excludes_claimed_unchanged_siblings() {
 }
 
 #[test]
-fn update_uncommitted_multiple_unclaimed_candidates_prints_relink_hints() {
+fn sync_uncommitted_multiple_unclaimed_candidates_prints_relink_hints() {
     let repo = init_repo();
     write(repo.path(), "README.md", "seed\n");
     commit_all(repo.path(), "init");
@@ -1781,7 +1781,7 @@ fn update_uncommitted_multiple_unclaimed_candidates_prints_relink_hints() {
         "# Draft\n\n- active\n- inactive\n- pending\n\n## Other\n\n- retry once\n- retry twice\n",
     );
 
-    let output = run(repo.path(), &["update"]);
+    let output = run(repo.path(), &["sync"]);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -1876,7 +1876,7 @@ gamma: same
 ";
 
 #[test]
-fn staged_git_mv_is_caught_by_check_and_followed_by_update() {
+fn staged_git_mv_is_caught_by_check_and_followed_by_sync() {
     let repo = init_repo();
     write(repo.path(), "docs/billing.md", BILLING);
     write(repo.path(), "docs/screen.md", SCREEN);
@@ -1900,8 +1900,8 @@ fn staged_git_mv_is_caught_by_check_and_followed_by_update() {
     assert!(out.contains("docs/screen.md:"), "{out}");
     assert!(out.contains("  unchanged"), "{out}");
 
-    let update_out = run_ok(repo.path(), &["update"]);
-    assert!(update_out.contains("updated"), "{update_out}");
+    let sync_out = run_ok(repo.path(), &["sync"]);
+    assert!(sync_out.contains("synced"), "{sync_out}");
     let links = read_links(repo.path());
     assert!(
         links.contains("user.status  docs/billing-renamed.md  list  "),
@@ -1913,7 +1913,7 @@ fn staged_git_mv_is_caught_by_check_and_followed_by_update() {
 }
 
 #[test]
-fn committed_git_mv_is_caught_and_updated() {
+fn committed_git_mv_is_caught_and_synced() {
     let repo = init_repo();
     write(repo.path(), "docs/billing.md", BILLING);
     commit_all(repo.path(), "init");
@@ -1933,7 +1933,7 @@ fn committed_git_mv_is_caught_and_updated() {
         "{out}"
     );
 
-    run_ok(repo.path(), &["update"]);
+    run_ok(repo.path(), &["sync"]);
     let links = read_links(repo.path());
     assert!(
         links.contains("user.status  docs/billing-renamed.md  list  "),
@@ -2051,8 +2051,9 @@ fn non_tty_link_candidates_are_deduped_and_labeled() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("[unique]") && stderr.contains("matches]"),
-        "expected both unique and colliding candidate labels:\n{stderr}"
+        stderr.contains("[unique]")
+            && (stderr.contains("matches]") || stderr.contains("[unique via scope ")),
+        "expected unique labels and either colliding or auto-scoped candidates:\n{stderr}"
     );
 
     let candidate_lines: Vec<&str> = stderr
@@ -2111,4 +2112,225 @@ fn check_verbose_clean_run_prints_summary_plain_check_stays_silent() {
         all_stdout.trim(),
         "checked 2 anchor(s) across 1 tag(s): all unchanged"
     );
+}
+
+#[test]
+fn update_is_an_unknown_subcommand() {
+    let repo = init_repo();
+    let output = run(repo.path(), &["update"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("unrecognized subcommand") || stderr.contains("unexpected argument"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("update"), "{stderr}");
+}
+
+#[test]
+fn upgrade_help_and_offline_check_stay_local() {
+    let repo = init_repo();
+    let help = run_ok(repo.path(), &["upgrade", "--help"]);
+    assert!(help.contains("--check"), "{help}");
+    let output = run(repo.path(), &["upgrade", "--check"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("HIMO_OFFLINE"), "{stderr}");
+}
+
+const DUP_TIMEOUT_TF: &str = "\
+resource \"aws_instance\" \"staging\" {
+  timeout = \"3600s\"
+}
+
+resource \"aws_instance\" \"prod\" {
+  timeout = \"3600s\"
+}
+";
+
+const DUP_TIMEOUT_TF_STAGING_EDIT: &str = "\
+resource \"aws_instance\" \"staging\" {
+  timeout = \"1800s\"
+}
+
+resource \"aws_instance\" \"prod\" {
+  timeout = \"3600s\"
+}
+";
+
+const IDENTICAL_TIMEOUT_TF: &str = "\
+resource \"aws_instance\" \"same\" {
+  timeout = \"3600s\"
+}
+
+resource \"aws_instance\" \"same\" {
+  timeout = \"3600s\"
+}
+";
+
+#[test]
+fn scoped_duplicate_leaves_link_check_sync_and_unlink() {
+    let repo = init_repo();
+    write(repo.path(), "infra/main.tf", DUP_TIMEOUT_TF);
+    commit_all(repo.path(), "init");
+
+    let candidates = run(repo.path(), &["link", "tf.staging", "infra/main.tf:2"]);
+    assert!(!candidates.status.success());
+    let stderr = String::from_utf8_lossy(&candidates.stderr);
+    assert!(
+        stderr.contains("[unique via scope block]"),
+        "non-unique attribute should advertise auto-scope:\n{stderr}"
+    );
+
+    let staging = run_ok(
+        repo.path(),
+        &[
+            "link",
+            "tf.staging",
+            "infra/main.tf:2",
+            "--kind",
+            "attribute",
+        ],
+    );
+    assert!(staging.contains("linked tf.staging"), "{staging}");
+    assert!(staging.contains("  block:"), "{staging}");
+    let prod = run_ok(
+        repo.path(),
+        &["link", "tf.prod", "infra/main.tf:6", "--kind", "attribute"],
+    );
+    assert!(prod.contains("  block:"), "{prod}");
+    commit_all(repo.path(), "link");
+
+    let links = read_links(repo.path());
+    let scoped_lines: Vec<_> = links
+        .lines()
+        .filter(|line| line.split_whitespace().count() == 5)
+        .collect();
+    assert_eq!(scoped_lines.len(), 2, "{links}");
+    let mut sorted = scoped_lines.clone();
+    sorted.sort();
+    assert_eq!(scoped_lines, sorted, "{links}");
+
+    let shown = run_ok(repo.path(), &["show"]);
+    assert!(shown.contains("[tf.staging]"), "{shown}");
+    assert!(shown.contains("[tf.prod]"), "{shown}");
+    assert!(shown.contains("unchanged"), "{shown}");
+    run_check_clean(repo.path(), &["check", "--all"]);
+
+    write(repo.path(), "infra/main.tf", DUP_TIMEOUT_TF_STAGING_EDIT);
+    let check = run_check_drift(repo.path(), &["check"]);
+    assert!(check.contains("[tf.staging]"), "{check}");
+    assert!(check.contains("  changed"), "{check}");
+    assert!(
+        !check.contains("[tf.prod]"),
+        "editing one scoped leaf must not mark the other tag:\n{check}"
+    );
+
+    let verbose = run_check_drift(repo.path(), &["check", "-v"]);
+    assert!(verbose.contains("timeout = \"3600s\""), "{verbose}");
+    assert!(verbose.contains("timeout = \"1800s\""), "{verbose}");
+
+    let shown_after = run_ok(repo.path(), &["show", "tf.staging"]);
+    assert!(shown_after.contains("changed"), "{shown_after}");
+    let shown_prod = run_ok(repo.path(), &["show", "tf.prod"]);
+    assert!(shown_prod.contains("unchanged"), "{shown_prod}");
+
+    let before = read_links(repo.path());
+    let sync_out = run_ok(repo.path(), &["sync"]);
+    assert!(sync_out.contains("synced 1 link(s)"), "{sync_out}");
+    let after = read_links(repo.path());
+    assert_ne!(before, after);
+    assert!(
+        after.contains("tf.prod  infra/main.tf  attribute  "),
+        "{after}"
+    );
+    run_check_clean(repo.path(), &["check", "--all"]);
+
+    let unlinked = run_ok(repo.path(), &["unlink", "tf.staging", "infra/main.tf:2"]);
+    assert!(unlinked.contains("unlinked 1 link(s)"), "{unlinked}");
+    let remaining = read_links(repo.path());
+    assert!(!remaining.contains("tf.staging"), "{remaining}");
+    assert!(remaining.contains("tf.prod"), "{remaining}");
+}
+
+#[test]
+fn explicit_scope_flag_and_invalid_scope_errors() {
+    let repo = init_repo();
+    write(repo.path(), "infra/main.tf", DUP_TIMEOUT_TF);
+    write(repo.path(), "infra/dup.tf", IDENTICAL_TIMEOUT_TF);
+    commit_all(repo.path(), "init");
+
+    let linked = run_ok(
+        repo.path(),
+        &[
+            "link",
+            "tf.staging",
+            "infra/main.tf:2",
+            "--kind",
+            "attribute",
+            "--scope",
+            "block",
+        ],
+    );
+    assert!(linked.contains("  block:"), "{linked}");
+
+    let missing = run(
+        repo.path(),
+        &[
+            "link",
+            "tf.prod",
+            "infra/main.tf:6",
+            "--kind",
+            "attribute",
+            "--scope",
+            "no_such_kind",
+        ],
+    );
+    assert!(!missing.status.success());
+    let missing_err = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        missing_err.contains("no enclosing `no_such_kind`"),
+        "{missing_err}"
+    );
+
+    let ambiguous = run(
+        repo.path(),
+        &[
+            "link",
+            "tf.prod",
+            "infra/main.tf:6",
+            "--kind",
+            "attribute",
+            "--scope",
+            "body",
+        ],
+    );
+    assert!(!ambiguous.status.success());
+    let ambiguous_err = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(ambiguous_err.contains("not unique"), "{ambiguous_err}");
+
+    let no_scope = run(
+        repo.path(),
+        &["link", "tf.dup", "infra/dup.tf:2", "--kind", "attribute"],
+    );
+    assert!(!no_scope.status.success());
+    let no_scope_err = String::from_utf8_lossy(&no_scope.stderr);
+    assert!(
+        no_scope_err.contains("no unique enclosing scope"),
+        "{no_scope_err}"
+    );
+
+    let relinked = run_ok(
+        repo.path(),
+        &[
+            "relink",
+            "tf.staging",
+            "infra/main.tf:2",
+            "--kind",
+            "attribute",
+            "--scope",
+            "block",
+        ],
+    );
+    assert!(relinked.contains("relinked tf.staging"), "{relinked}");
 }

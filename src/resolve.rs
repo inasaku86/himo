@@ -1,11 +1,11 @@
-use crate::anchor::{format_location, locate_record, AnchorStatus};
+use crate::anchor::{format_location, locate_record, locate_unique_hit, AnchorStatus};
 use crate::fallback;
 use crate::git::{
     diff_from, map_span, parse_hunks, read_worktree, recent_commits, rename_map, resolve_rename,
     show_blob, show_head,
 };
 use crate::links::{self, LinkRecord};
-use crate::parse::{self, find_kind_hash, format_range, hit_preview};
+use crate::parse::{self, format_range, hit_preview};
 use anyhow::Result;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -142,8 +142,7 @@ fn map_changed_span(
     let Some(parsed) = parse::parse_file(&record.file, baseline_src)? else {
         return Ok(None);
     };
-    let hits = find_kind_hash(&parsed, &record.node_kind, &record.hash)?;
-    let Some(old) = hits.first() else {
+    let Some(old) = locate_unique_hit(record, &parsed)? else {
         return Ok(None);
     };
     Ok(map_span(old.start_line, old.end_line, hunks))
@@ -189,7 +188,7 @@ fn source_has_hash(
     let Some(parsed) = session.parse_path(file, source)? else {
         return Ok(false);
     };
-    Ok(!find_kind_hash(&parsed, &record.node_kind, &record.hash)?.is_empty())
+    Ok(!locate_record(record, source, Some(&parsed))?.is_changed())
 }
 
 pub fn group_by_tag<'a>(resolved: Vec<Resolved<'a>>) -> BTreeMap<&'a str, Vec<Resolved<'a>>> {
@@ -291,6 +290,10 @@ fn print_unclaimed_candidates(repo: &Path, record: &LinkRecord) {
             claimed.push(other);
         }
     }
+    let claimed_hits: Vec<_> = claimed
+        .iter()
+        .filter_map(|other| locate_unique_hit(other, &parsed).ok().flatten())
+        .collect();
     let Ok(hits) = parse::all_named_hits(&parsed) else {
         return;
     };
@@ -298,9 +301,9 @@ fn print_unclaimed_candidates(repo: &Path, record: &LinkRecord) {
         .into_iter()
         .filter(|hit| hit.kind == record.node_kind)
         .filter(|hit| {
-            !claimed
-                .iter()
-                .any(|other| other.node_kind == hit.kind && other.hash == hit.hash)
+            !claimed_hits.iter().any(|claimed_hit| {
+                claimed_hit.start_byte == hit.start_byte && claimed_hit.end_byte == hit.end_byte
+            })
         })
         .collect();
     if candidates.is_empty() {
@@ -352,8 +355,7 @@ fn head_anchor_text(repo: &Path, record: &LinkRecord) -> Result<Option<String>> 
     let Some(parsed) = parse::parse_file(&record.file, &head_src)? else {
         return Ok(None);
     };
-    let hits = find_kind_hash(&parsed, &record.node_kind, &record.hash)?;
-    let Some(old) = hits.first() else {
+    let Some(old) = locate_unique_hit(record, &parsed)? else {
         return Ok(None);
     };
     Ok(Some(slice_bytes(&head_src, old.start_byte, old.end_byte)))

@@ -10,8 +10,9 @@ pub mod parse;
 pub mod relink;
 pub mod resolve;
 pub mod show;
+pub mod sync;
 pub mod unlink;
-pub mod update;
+pub mod upgrade;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -30,7 +31,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Anchor a tag to an AST node (or `lines:N` window) at `<file>:<line>`. Non-TTY candidate lists are deduplicated and marked `[unique]` or `[N matches]`.
+    /// Anchor a tag to an AST node (or `lines:N` window) at `<file>:<line>`. Non-TTY candidate lists are deduplicated and marked `[unique]`, `[unique via scope <kind>]`, or `[N matches]`.
     Link {
         tag: String,
         /// Target as `<file>:<line>` (1-based line).
@@ -41,6 +42,9 @@ enum Commands {
         /// Use the `lines:N` fallback instead of an AST node.
         #[arg(long)]
         lines: Option<usize>,
+        /// Restrict a non-unique `(node_kind, hash)` to this enclosing AST `node.type`.
+        #[arg(long)]
+        scope: Option<String>,
     },
     /// Print a checklist of related locations after local edits, including duplicated anchors and Git renames.
     Check {
@@ -60,9 +64,15 @@ enum Commands {
         target: Option<String>,
     },
     /// Refresh hashes for changed anchors. Nodes already matched as unchanged are skipped; a single unclaimed candidate is applied automatically. Git renames rewrite `file` when the recorded hash uniquely matches the new path. Remaining candidates are listed for `himo relink`.
-    Update {
-        /// Tags to refresh. Omit to update every changed link.
+    Sync {
+        /// Tags to refresh. Omit to sync every changed link.
         tags: Vec<String>,
+    },
+    /// Replace the running `himo` binary with the latest GitHub Release, or report whether an upgrade is available.
+    Upgrade {
+        /// Print whether a newer release exists without modifying the binary.
+        #[arg(long)]
+        check: bool,
     },
     /// Replace an existing `(tag, file)` record with the anchor at `<file>:<line>`. Inherits `node_kind` when the existing record is unambiguous.
     Relink {
@@ -75,6 +85,9 @@ enum Commands {
         /// Use the `lines:N` fallback instead of an AST node.
         #[arg(long)]
         lines: Option<usize>,
+        /// Restrict a non-unique `(node_kind, hash)` to this enclosing AST `node.type`.
+        #[arg(long)]
+        scope: Option<String>,
     },
     /// Remove links for a tag, optionally limited to a file or `<file>:<line>`.
     Unlink {
@@ -95,8 +108,9 @@ pub fn run() -> Result<u8> {
             target,
             kind,
             lines,
+            scope,
         } => {
-            link::run(&tag, &target, kind.as_deref(), lines)?;
+            link::run(&tag, &target, kind.as_deref(), lines, scope.as_deref())?;
             Ok(0)
         }
         Commands::Check { base, all, diff } => {
@@ -110,8 +124,12 @@ pub fn run() -> Result<u8> {
             show::run(target.as_deref())?;
             Ok(0)
         }
-        Commands::Update { tags } => {
-            update::run(&tags)?;
+        Commands::Sync { tags } => {
+            sync::run(&tags)?;
+            Ok(0)
+        }
+        Commands::Upgrade { check } => {
+            upgrade::run(check)?;
             Ok(0)
         }
         Commands::Relink {
@@ -119,8 +137,9 @@ pub fn run() -> Result<u8> {
             target,
             kind,
             lines,
+            scope,
         } => {
-            relink::run(&tag, &target, kind.as_deref(), lines)?;
+            relink::run(&tag, &target, kind.as_deref(), lines, scope.as_deref())?;
             Ok(0)
         }
         Commands::Unlink { tag, target, kind } => {

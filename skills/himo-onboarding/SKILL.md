@@ -1,6 +1,6 @@
 ---
 name: himo-onboarding
-description: Scan an existing repository's specs and source, propose shared contract tags, and bootstrap a `links` file with `himo link`. After edits, use `himo check`, `himo update`, and `himo relink`.
+description: Scan an existing repository's specs and source, propose shared contract tags, and bootstrap a `links` file with `himo link`. After edits, use `himo check`, `himo sync`, and `himo relink`.
 ---
 
 # himo onboarding
@@ -9,7 +9,7 @@ Use this skill when a repository should adopt `himo` for the first time. The goa
 
 ## Preconditions
 
-- `himo` is on `PATH` (`himo --help` works). If it is not, install with `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/inasaku86/himo/releases/latest/download/himo-installer.sh | sh`.
+- `himo` is on `PATH` (`himo --help` works). If it is not, install with `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/inasaku86/himo/releases/latest/download/himo-installer.sh | sh`. After install, `himo upgrade --check` reports whether a newer GitHub Release exists, and `himo upgrade` replaces the running binary.
 - The working tree is a Git repository.
 - `himo` auto-downloads Tree-sitter WASM grammars lazily into `~/.cache/himo/grammars` on first use for the 26 supported languages (including Terraform `.tf`/`.tfvars`/`.hcl`, Markdown, TS/JS, Go, Rust, Python, SQL, YAML, JSON, TOML, and others). No manual grammar setup is needed when online. `HIMO_GRAMMAR_DIR` is an optional override (e.g. offline/vendored grammars). If a language is unsupported, or you are offline without a cached grammar, use `himo link --lines <N>`.
 
@@ -35,19 +35,19 @@ Use this skill when a repository should adopt `himo` for the first time. The goa
      himo link user.status src/domain/user.ts:4 --kind enum_declaration
      ```
 
-   - If you do not know the exact Tree-sitter `--kind` at `<file>:<line>` (for example `block` in Terraform `.tf`), run `himo link <tag> <file>:<line>` without `--kind`. In a non-interactive shell this fails and prints a deduplicated candidate list. Unique anchors are marked `[unique]` and listed first; colliding kinds are marked `[N matches]`. Rerun with a `[unique]` `--kind`. The same `--kind` discovery applies to `himo relink` when the inherited kind is missing or not unique.
+   - If you do not know the exact Tree-sitter `--kind` at `<file>:<line>` (for example `block` in Terraform `.tf`), run `himo link <tag> <file>:<line>` without `--kind`. In a non-interactive shell this fails and prints a deduplicated candidate list. Unique anchors are marked `[unique]` and listed first; colliding kinds that can be disambiguated by an enclosing ancestor are marked `[unique via scope <ancestor_kind>]`; remaining collisions are marked `[N matches]`. Rerun with a `[unique]` or auto-scopable `--kind`. The same `--kind` discovery applies to `himo relink` when the inherited kind is missing or not unique.
    - If the extension is unsupported or the grammar is unavailable:
 
      ```bash
      himo link legacy.flag notes/contract.txt:12 --lines 3
      ```
 
-   - `himo link` fails when `(node_kind, hash)` is not unique in the file. Narrow the node (`list_item` instead of `list`) or pick a more distinctive span.
+   - When `(node_kind, hash)` is not unique in the file, `himo link` automatically writes an optional 5th column `<scope_kind>:<scope_hash>` for the nearest enclosing ancestor that is unique in the file and makes the leaf unique inside it. Pass `--scope <scope_kind>` to require a specific ancestor such as `block` in Terraform. If no unique enclosing ancestor exists, the command fails; narrow the node or pick a more distinctive span. Existing 4-column records remain valid.
 
 4. **Verify**
-   - Confirm `links` is sorted 4-column text and contains every proposed tag at least twice when the contract is shared.
+   - Confirm `links` is sorted text with 4 columns, or 5 when a scope was required, and contains every proposed tag at least twice when the contract is shared.
    - Run `himo check --all`. A clean tree should print nothing and exit `0`. `himo check -v` on a clean tree prints `checked <N> anchor(s) across <M> tag(s): all unchanged`. Drift or a duplicated anchor exits `1`. A staged or committed `git mv` is reported as `<old_path>  changed (renamed to <new_path>)`. Changed anchors include a mapped `<file>:<start>-<end>` range when a baseline blob still has the recorded hash, including after the edit was committed. Ambiguous anchors print every matched range as `<file>:<r1>,<r2>,...` with status `ambiguous`. Use `himo check -v` or `himo check --diff` to inspect before/after snippets for each changed anchor, including committed edits under `--all -v`. On a file that is not in `HEAD`, `-v` also lists unclaimed candidate line ranges and one-line previews.
-   - After reviewing related locations, run `himo update` or `himo update <tag>` to refresh hashes. Nodes already matched as `unchanged` in the same file are treated as claimed, so editing one linked Markdown table row or list item can auto-update when only one unclaimed node of that `node_kind` remains. After `git mv`, `himo update` rewrites `file` when the recorded `(node_kind, hash)` uniquely matches the new path, or remaps the node there when that is unambiguous. If several unclaimed candidates remain, non-interactive `himo update` leaves `links` unchanged, prints numbered line ranges with one-line previews, and suggests `himo relink <tag> <file>:<line>`. Use `himo relink` to replace a drifted `(tag, file)` record in one command; omit `--kind` to inherit the existing `node_kind` when that choice is unambiguous. If a previously unique `(node_kind, hash)` now matches two or more locations, `himo update` leaves `links` unchanged and asks you to re-link that tag on a wider unique node. `lines:N` anchors on files not in `HEAD` always need a manual re-link.
+   - After reviewing related locations, run `himo sync` or `himo sync <tag>` to refresh hashes. Nodes already matched as `unchanged` in the same file are treated as claimed, so editing one linked Markdown table row or list item can auto-sync when only one unclaimed node of that `node_kind` remains. After `git mv`, `himo sync` rewrites `file` when the recorded `(node_kind, hash)` uniquely matches the new path, or remaps the node there when that is unambiguous. If several unclaimed candidates remain, non-interactive `himo sync` leaves `links` unchanged, prints numbered line ranges with one-line previews, and suggests `himo relink <tag> <file>:<line>`. Use `himo relink` to replace a drifted `(tag, file)` record in one command; omit `--kind` to inherit the existing `node_kind` when that choice is unambiguous. If a previously unique `(node_kind, hash)` now matches two or more locations, `himo sync` leaves `links` unchanged and asks you to re-link that tag on a wider unique node or with `--scope`. Scoped records refresh both the leaf hash and the scope hash. `lines:N` anchors on files not in `HEAD` always need a manual re-link.
    - Use `himo check -v` on an uncommitted file to see unclaimed candidate line numbers and previews under a `changed` anchor.
    - `himo show <file>:<line>` matches a tag when the current unmodified span, or any span of an `ambiguous` match, covers that line.
    - Markdown tables ignore column-alignment padding and delimiter dash counts when hashing, but cell text, row/column edits, and alignment colons (`:---`, `---:`, `:---:`) still change the hash.
@@ -60,5 +60,5 @@ Report:
 
 - proposed tags and why they are shared contracts
 - each `himo link` or `himo relink` command that was run
-- any location skipped because the anchor was not unique
+- any location skipped because the anchor was not unique and could not be scoped
 - the final `links` file
