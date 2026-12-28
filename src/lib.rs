@@ -66,12 +66,12 @@ enum Commands {
         )]
         match_substring: Option<String>,
     },
-    /// Print a checklist of related locations after local edits, including duplicated anchors and Git renames.
+    /// Check every anchor in `links` for drift, including committed edits, duplicated anchors, and Git renames. Pass `--base <ref>` to limit the scan to files changed since that ref.
     Check {
-        /// Diff against this Git ref instead of `HEAD`.
+        /// Limit the scan to files changed since this Git ref.
         #[arg(long)]
         base: Option<String>,
-        /// Scan every file mentioned in `links`.
+        /// Scan every file mentioned in `links`. This is the default; the flag remains for compatibility.
         #[arg(long)]
         all: bool,
         /// Show before/after snippets for changed anchors. For files not in `HEAD`, also list unclaimed candidate nodes. On a clean run, print a one-line summary.

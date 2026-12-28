@@ -9,7 +9,8 @@ use crate::git::{
 use crate::links::{self, LinkRecord, Scope};
 use crate::parse::{
     all_named_hits, enclosing_ancestor_of_kind, find_kind_hash, find_kind_hash_inside,
-    format_range, hit_preview, overlap_lines, strictly_inside, NodeHit, ParseSession, ParsedFile,
+    find_kind_scope_hash, format_range, hit_preview, overlap_lines, strictly_inside, NodeHit,
+    ParseSession, ParsedFile,
 };
 use crate::prompt;
 use anyhow::Result;
@@ -332,14 +333,14 @@ fn refresh_scope(
             rec.file, rec.node_kind, old_scope.kind, rec.tag
         ));
     };
-    let scope_matches = find_kind_hash(parsed_now, &ancestor.kind, &ancestor.hash)
+    let scope_matches = find_kind_scope_hash(parsed_now, &ancestor.kind, &ancestor.scope_hash)
         .map_err(|e| format!("{}: {e}", rec.file))?;
     if scope_matches.len() != 1 {
         return Err(format!(
             "{}: updated scope ({}, {}) is not unique ({} matches); re-link `{}` manually",
             rec.file,
             ancestor.kind,
-            ancestor.hash,
+            ancestor.scope_hash,
             scope_matches.len(),
             rec.tag
         ));
@@ -353,14 +354,14 @@ fn refresh_scope(
             new_hit.kind,
             new_hit.hash,
             ancestor.kind,
-            ancestor.hash,
+            ancestor.scope_hash,
             inside.len(),
             rec.tag
         ));
     }
     Ok(Scope {
         kind: ancestor.kind,
-        hash: ancestor.hash,
+        hash: ancestor.scope_hash,
     })
 }
 
@@ -427,7 +428,7 @@ fn resolve_unclaimed_candidate(
     let mut unclaimed = unclaimed_same_kind(parsed_now, &rec.node_kind, claimed)
         .map_err(|e| format!("{}: {e}", rec.file))?;
     if let Some(scope) = &rec.scope {
-        let scopes = find_kind_hash(parsed_now, &scope.kind, &scope.hash)
+        let scopes = find_kind_scope_hash(parsed_now, &scope.kind, &scope.hash)
             .map_err(|e| format!("{}: {e}", rec.file))?;
         if let [scope_hit] = scopes.as_slice() {
             unclaimed.retain(|hit| strictly_inside(scope_hit, hit));
@@ -619,9 +620,11 @@ fn pick_mapped_hit(
             rec.file, rec.node_kind, rec.tag
         ));
     }
+    // Nested same-kind nodes (outer/inner union_type, chained binary_expression)
+    // should remap to the outermost/widest span, matching `himo link --kind`.
     let Some(new_hit) = overlapping
         .iter()
-        .min_by_key(|hit| hit.end_byte - hit.start_byte)
+        .max_by_key(|hit| hit.end_byte - hit.start_byte)
         .cloned()
     else {
         return Err(format!(
@@ -653,7 +656,7 @@ fn mapped_hash_belongs_to_other_head_node(
             h.kind == rec.node_kind
                 && h.hash == new_hit.hash
                 && rec.scope.as_ref().is_none_or(|scope| {
-                    find_kind_hash(parsed_head, &scope.kind, &scope.hash)
+                    find_kind_scope_hash(parsed_head, &scope.kind, &scope.hash)
                         .ok()
                         .and_then(|scopes| scopes.into_iter().next())
                         .is_some_and(|scope_hit| strictly_inside(&scope_hit, h))

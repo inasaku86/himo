@@ -1,7 +1,7 @@
 use crate::links::{LinkRecord, Scope};
 use crate::parse::{
-    enclosing_ancestors, find_kind_hash, find_kind_hash_inside, format_range, kind_hash_matches,
-    NodeHit, ParsedFile,
+    enclosing_ancestors, find_kind_hash, find_kind_hash_inside, find_kind_scope_hash, format_range,
+    is_scope_body_kind, kind_hash_matches, NodeHit, ParsedFile,
 };
 use anyhow::{anyhow, bail, Result};
 
@@ -50,6 +50,9 @@ pub fn resolve_scope(
         return Ok(None);
     }
     for ancestor in &ancestors {
+        if is_scope_body_kind(&ancestor.kind) {
+            continue;
+        }
         if let Some(scope) = scope_if_unique(parsed, file, chosen, ancestor, false)? {
             return Ok(Some(scope));
         }
@@ -69,13 +72,13 @@ fn scope_if_unique(
     ancestor: &NodeHit,
     required: bool,
 ) -> Result<Option<Scope>> {
-    let scope_matches = find_kind_hash(parsed, &ancestor.kind, &ancestor.hash)?;
+    let scope_matches = find_kind_scope_hash(parsed, &ancestor.kind, &ancestor.scope_hash)?;
     if scope_matches.len() != 1 {
         if required {
             bail!(
                 "scope ({}, {}) is not unique in {file} ({} matches)",
                 ancestor.kind,
-                ancestor.hash,
+                ancestor.scope_hash,
                 scope_matches.len()
             );
         }
@@ -89,7 +92,7 @@ fn scope_if_unique(
                 chosen.kind,
                 chosen.hash,
                 ancestor.kind,
-                ancestor.hash,
+                ancestor.scope_hash,
                 inside.len()
             );
         }
@@ -97,7 +100,7 @@ fn scope_if_unique(
     }
     Ok(Some(Scope {
         kind: ancestor.kind.clone(),
-        hash: ancestor.hash.clone(),
+        hash: ancestor.scope_hash.clone(),
     }))
 }
 

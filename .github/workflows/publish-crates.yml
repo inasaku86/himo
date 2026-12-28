@@ -48,8 +48,7 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           if [ -z "${CARGO_REGISTRY_TOKEN}" ]; then
-            echo "error: CARGO_REGISTRY_TOKEN is not set."
-            echo "Add it under Repository Settings -> Secrets and variables -> Actions."
-            exit 1
+            echo "CARGO_REGISTRY_TOKEN is not set; skipping crates.io publish."
+            exit 0
           fi
           cargo publish --locked

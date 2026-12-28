@@ -7,6 +7,8 @@ use tree_sitter::{Node, Parser, Tree, WasmStore};
 pub struct NodeHit {
     pub kind: String,
     pub hash: String,
+    /// Hash of the node's structural header, used when this node is a parent scope.
+    pub scope_hash: String,
     pub start_line: usize,
     pub end_line: usize,
     pub start_byte: usize,
@@ -87,10 +89,97 @@ fn hit_from_node(node: Node, source: &str) -> Result<NodeHit> {
     Ok(NodeHit {
         kind: kind.to_string(),
         hash: hash_node_text(kind, text),
+        scope_hash: hash_text(&scope_header_from_node(node, source)),
         start_line,
         end_line,
         start_byte: node.start_byte(),
         end_byte: node.end_byte(),
+    })
+}
+
+/// Anonymous or body-only wrappers that should not be auto-selected as parent scopes.
+/// Terraform/HCL `block` is intentionally omitted: it is the named parent (`module "backend"`).
+pub fn is_scope_body_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "body"
+            | "interface_body"
+            | "class_body"
+            | "statement_block"
+            | "declaration_list"
+            | "field_declaration_list"
+            | "enum_body"
+            | "block_node"
+            | "object_type"
+            | "block_mapping"
+            | "compound_statement"
+            | "suite"
+            | "function_body"
+    )
+}
+
+fn body_child(node: Node) -> Option<Node> {
+    for i in 0..node.named_child_count() as u32 {
+        if let Some(child) = node.named_child(i) {
+            if is_scope_body_kind(child.kind()) {
+                return Some(child);
+            }
+        }
+    }
+    None
+}
+
+fn normalize_scope_header(text: &str) -> String {
+    unify_newlines(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn cut_header_delimiter(text: &str) -> &str {
+    if let Some(idx) = text.find('{') {
+        &text[..idx]
+    } else {
+        text
+    }
+}
+
+/// Structural header of a scope node: text before the body child, `{`, or the first line.
+pub fn scope_header_from_node(node: Node, source: &str) -> String {
+    let full = node.utf8_text(source.as_bytes()).unwrap_or("");
+    let prefix = if let Some(body) = body_child(node) {
+        source
+            .get(node.start_byte()..body.start_byte())
+            .unwrap_or("")
+    } else if full.contains('{') {
+        cut_header_delimiter(full)
+    } else if full.contains('\n') {
+        full.lines().next().unwrap_or("")
+    } else {
+        full
+    };
+    let header = normalize_scope_header(cut_header_delimiter(prefix));
+    if header.is_empty() {
+        normalize_scope_header(full.lines().next().unwrap_or(full))
+    } else {
+        header
+    }
+}
+
+pub fn scope_header_for_hit(parsed: &ParsedFile, hit: &NodeHit) -> String {
+    find_node_by_span(
+        parsed.tree.root_node(),
+        hit.start_byte,
+        hit.end_byte,
+        &hit.kind,
+    )
+    .map(|node| scope_header_from_node(node, &parsed.source))
+    .unwrap_or_else(|| {
+        parsed
+            .source
+            .get(hit.start_byte..hit.end_byte)
+            .map(|text| normalize_scope_header(text.lines().next().unwrap_or(text)))
+            .unwrap_or_default()
     })
 }
 
@@ -286,12 +375,24 @@ pub fn enclosing_hits(parsed: &ParsedFile, line: usize) -> Result<Vec<NodeHit>> 
     hits.dedup_by(|a, b| {
         a.kind == b.kind && a.start_byte == b.start_byte && a.end_byte == b.end_byte
     });
-    // YAML and similar grammars often emit several nodes of the same kind on
+    drop_nested_same_kind(&mut hits);
+    // YAML and similar grammars often emit several sibling nodes of the same kind on
     // one line (flow_node / plain_scalar for a key and a value). Keep the
-    // innermost span so candidate lists stay readable.
+    // innermost remaining span so candidate lists stay readable.
     let mut seen = std::collections::HashSet::new();
     hits.retain(|h| seen.insert((h.kind.clone(), h.start_line, h.end_line)));
     Ok(hits)
+}
+
+/// Nested nodes of the same kind on one line (TS `union_type`, chained
+/// `binary_expression`, …) should bind the outermost/widest span.
+fn drop_nested_same_kind(hits: &mut Vec<NodeHit>) {
+    let snapshot = hits.clone();
+    hits.retain(|inner| {
+        !snapshot
+            .iter()
+            .any(|outer| outer.kind == inner.kind && strictly_inside(outer, inner))
+    });
 }
 
 /// Count how many nodes in `parsed` share this hit's `(kind, hash)`.
@@ -300,9 +401,38 @@ pub fn kind_hash_matches(parsed: &ParsedFile, hit: &NodeHit) -> Result<usize> {
 }
 
 pub fn find_kind_hash(parsed: &ParsedFile, kind: &str, hash: &str) -> Result<Vec<NodeHit>> {
+    let hits = all_named_hits(parsed)?;
+    let matches: Vec<NodeHit> = hits
+        .iter()
+        .filter(|h| h.kind == kind && h.hash == hash)
+        .cloned()
+        .collect();
+    Ok(retain_outermost_same_kind(&hits, matches))
+}
+
+/// Drop matches nested inside another node of the same kind. After
+/// `'a' | 'b' | 'c'` grows to `'a' | 'b' | 'c' | 'd'`, the old full union
+/// still exists as an inner fragment with the same hash; locating that
+/// fragment would hide the append.
+fn retain_outermost_same_kind(all: &[NodeHit], matches: Vec<NodeHit>) -> Vec<NodeHit> {
+    matches
+        .into_iter()
+        .filter(|hit| {
+            !all.iter()
+                .any(|outer| outer.kind == hit.kind && strictly_inside(outer, hit))
+        })
+        .collect()
+}
+
+/// Find nodes of `kind` whose structural header hash matches `scope_hash`.
+pub fn find_kind_scope_hash(
+    parsed: &ParsedFile,
+    kind: &str,
+    scope_hash: &str,
+) -> Result<Vec<NodeHit>> {
     Ok(all_named_hits(parsed)?
         .into_iter()
-        .filter(|h| h.kind == kind && h.hash == hash)
+        .filter(|h| h.kind == kind && h.scope_hash == scope_hash)
         .collect())
 }
 
@@ -482,6 +612,101 @@ mod tests {
         assert_eq!(
             hash_node_text("enum_declaration", "enum Status { Active }\n"),
             hash_text("enum Status { Active }\n")
+        );
+    }
+
+    fn init_test_grammars() {
+        if std::env::var_os("HIMO_GRAMMAR_DIR").is_none() {
+            std::env::set_var(
+                "HIMO_GRAMMAR_DIR",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/grammars"),
+            );
+        }
+        if std::env::var_os("HIMO_OFFLINE").is_none() {
+            std::env::set_var("HIMO_OFFLINE", "1");
+        }
+    }
+
+    #[test]
+    fn enclosing_hits_keep_outermost_nested_union_type() {
+        init_test_grammars();
+        let source = "type Status = 'waiting' | 'starting' | 'in_game';\n";
+        let parsed = parse_file("status.ts", source).unwrap().unwrap();
+        let hits = enclosing_hits(&parsed, 1).unwrap();
+        let union = hits
+            .iter()
+            .find(|hit| hit.kind == "union_type")
+            .expect("union_type");
+        assert_eq!(
+            parsed.source.get(union.start_byte..union.end_byte),
+            Some("'waiting' | 'starting' | 'in_game'")
+        );
+        assert_eq!(
+            hits.iter().filter(|hit| hit.kind == "union_type").count(),
+            1
+        );
+
+        let appended = "type Status = 'waiting' | 'starting' | 'in_game' | 'zzz';\n";
+        let parsed_appended = parse_file("status.ts", appended).unwrap().unwrap();
+        assert!(
+            find_kind_hash(&parsed_appended, "union_type", &union.hash)
+                .unwrap()
+                .is_empty(),
+            "the old full union surviving as an inner fragment must not count as a match"
+        );
+    }
+
+    #[test]
+    fn scope_header_ignores_unrelated_block_body_edits() {
+        init_test_grammars();
+        let before = "\
+module \"backend\" {
+  timeout = \"3600s\"
+}
+";
+        let after = "\
+module \"backend\" {
+  timeout = \"3600s\"
+  cpu_idle = true
+}
+";
+        let parsed_before = parse_file("main.tf", before).unwrap().unwrap();
+        let parsed_after = parse_file("main.tf", after).unwrap().unwrap();
+        let block_before = all_named_hits(&parsed_before)
+            .unwrap()
+            .into_iter()
+            .find(|hit| hit.kind == "block")
+            .unwrap();
+        let block_after = all_named_hits(&parsed_after)
+            .unwrap()
+            .into_iter()
+            .find(|hit| hit.kind == "block")
+            .unwrap();
+        assert_eq!(
+            scope_header_for_hit(&parsed_before, &block_before),
+            "module \"backend\""
+        );
+        assert_eq!(block_before.scope_hash, block_after.scope_hash);
+        assert_ne!(block_before.hash, block_after.hash);
+    }
+
+    #[test]
+    fn interface_scope_header_uses_declaration_name() {
+        init_test_grammars();
+        let source = "\
+export interface ScheduledGame {
+  status: string;
+}
+";
+        let parsed = parse_file("admin.ts", source).unwrap().unwrap();
+        let decl = all_named_hits(&parsed)
+            .unwrap()
+            .into_iter()
+            .find(|hit| hit.kind == "interface_declaration")
+            .unwrap();
+        assert_eq!(
+            scope_header_for_hit(&parsed, &decl),
+            "interface ScheduledGame"
         );
     }
 

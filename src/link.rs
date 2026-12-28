@@ -92,7 +92,7 @@ pub fn run_match(
     let mut errors = Vec::new();
     let mut seen_nodes = Vec::new();
     for line in matching_lines {
-        match resolver.resolve_match_line(&rel, &source, line, kind, lines, scope) {
+        match resolver.resolve_match_line(&rel, &source, line, substring, kind, lines, scope) {
             Ok((record, node_key)) => {
                 if seen_nodes.iter().any(|seen| seen == &node_key) {
                     continue;
@@ -144,6 +144,31 @@ fn matching_line_numbers(source: &str, substring: &str) -> Vec<usize> {
         .filter(|(_, line)| line.contains(substring))
         .map(|(idx, _)| idx + 1)
         .collect()
+}
+
+/// Byte span of the first `substring` occurrence on 1-based `line`.
+fn match_byte_span(source: &str, line: usize, substring: &str) -> Option<(usize, usize)> {
+    let mut current = 1usize;
+    let mut start = 0usize;
+    for (idx, ch) in source.char_indices() {
+        if current == line {
+            let line_end = source[idx..]
+                .find('\n')
+                .map(|offset| idx + offset)
+                .unwrap_or(source.len());
+            let pos = source[idx..line_end].find(substring)?;
+            return Some((idx + pos, idx + pos + substring.len()));
+        }
+        if ch == '\n' {
+            current += 1;
+            start = idx + ch.len_utf8();
+        }
+    }
+    if current == line {
+        let pos = source[start..].find(substring)?;
+        return Some((start + pos, start + pos + substring.len()));
+    }
+    None
 }
 
 fn read_batch_input(path: &str) -> Result<String> {
@@ -338,11 +363,13 @@ impl<'a> Resolver<'a> {
         resolve_cached(tag, &rel, cached, line, kind, lines, scope, interactive)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn resolve_match_line(
         &mut self,
         rel: &str,
         source: &str,
         line: usize,
+        substring: &str,
         kind: Option<&str>,
         lines: Option<usize>,
         scope: Option<&str>,
@@ -361,9 +388,18 @@ impl<'a> Resolver<'a> {
             ));
         }
         let parsed = require_parsed_for_match(cached, rel, kind, scope)?;
-        let hits = enclosing_hits(parsed, line)?;
+        let mut hits = enclosing_hits(parsed, line)?;
         if hits.is_empty() {
             bail!("no AST nodes enclose {rel}:{line}");
+        }
+        if kind.is_none() {
+            let Some((match_start, match_end)) = match_byte_span(source, line, substring) else {
+                bail!("no `{substring}` match at {rel}:{line}");
+            };
+            hits.retain(|hit| hit.start_byte <= match_start && hit.end_byte >= match_end);
+            if hits.is_empty() {
+                bail!("no AST node at {rel}:{line} covers the matched text `{substring}`");
+            }
         }
         let chosen = select_match_hit(parsed, &hits, rel, line, kind)?;
         let record = record_for_hit("", rel, parsed, &chosen, scope)?;
@@ -656,5 +692,14 @@ mod tests {
     fn expands_match_index_in_tags() {
         assert_eq!(expand_match_tag("item.{n}", 2).unwrap(), "item.2");
         assert_eq!(expand_match_tag("shared", 3).unwrap(), "shared");
+    }
+
+    #[test]
+    fn match_byte_span_finds_substring_on_line() {
+        let source = "alpha\n  timeout = \"3600s\"\n";
+        assert_eq!(
+            match_byte_span(source, 2, "timeout = \"3600s\""),
+            Some((8, 25))
+        );
     }
 }
