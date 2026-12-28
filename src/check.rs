@@ -32,21 +32,26 @@ pub fn run(base: Option<&str>, all: bool, verbose: bool) -> Result<bool> {
     }
 
     let changed_status = resolve_files(&repo, &records, &scan_files, all)?;
-    let tags_with_changes: BTreeSet<&str> = changed_status
+    let tags_needing_attention: BTreeSet<&str> = changed_status
         .iter()
-        .filter(|item| item.status.is_changed())
+        .filter(|item| item.status.needs_attention())
         .map(|item| item.record.tag.as_str())
         .collect();
-    if tags_with_changes.is_empty() {
+    if tags_needing_attention.is_empty() {
         return Ok(false);
     }
 
     let peer_files: BTreeSet<String> = records
         .iter()
-        .filter(|r| tags_with_changes.contains(r.tag.as_str()))
+        .filter(|r| tags_needing_attention.contains(r.tag.as_str()))
         .map(|r| r.file.clone())
         .collect();
     let resolved = resolve_files(&repo, &records, &peer_files, all)?;
-    print_tags(resolved, Some(&tags_with_changes), Some(&repo), verbose);
+    print_tags(
+        resolved,
+        Some(&tags_needing_attention),
+        Some(&repo),
+        verbose,
+    );
     Ok(true)
 }

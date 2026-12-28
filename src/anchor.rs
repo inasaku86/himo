@@ -13,6 +13,9 @@ pub enum AnchorStatus {
         start_line: Option<usize>,
         end_line: Option<usize>,
     },
+    Ambiguous {
+        spans: Vec<(usize, usize)>,
+    },
 }
 
 impl AnchorStatus {
@@ -26,6 +29,47 @@ impl AnchorStatus {
     pub fn is_changed(&self) -> bool {
         matches!(self, Self::Changed { .. })
     }
+
+    pub fn is_ambiguous(&self) -> bool {
+        matches!(self, Self::Ambiguous { .. })
+    }
+
+    pub fn needs_attention(&self) -> bool {
+        self.is_changed() || self.is_ambiguous()
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Unmodified { .. } => "unchanged",
+            Self::Changed { .. } => "changed",
+            Self::Ambiguous { .. } => "ambiguous",
+        }
+    }
+
+    pub fn covers_line(&self, line: usize) -> bool {
+        match self {
+            Self::Unmodified {
+                start_line,
+                end_line,
+            } => *start_line <= line && line <= *end_line,
+            Self::Ambiguous { spans } => spans
+                .iter()
+                .any(|(start_line, end_line)| *start_line <= line && line <= *end_line),
+            Self::Changed { .. } => false,
+        }
+    }
+}
+
+fn status_from_spans(mut spans: Vec<(usize, usize)>) -> AnchorStatus {
+    spans.sort_unstable();
+    match spans.as_slice() {
+        [] => AnchorStatus::changed(),
+        [(start_line, end_line)] => AnchorStatus::Unmodified {
+            start_line: *start_line,
+            end_line: *end_line,
+        },
+        _ => AnchorStatus::Ambiguous { spans },
+    }
 }
 
 pub fn locate_record(
@@ -34,26 +78,29 @@ pub fn locate_record(
     parsed: Option<&ParsedFile>,
 ) -> Result<AnchorStatus> {
     if let Some(n) = record.is_lines_fallback() {
-        let hits = fallback::find_windows(source, n, &record.hash);
-        return Ok(match hits.as_slice() {
-            [(start, end), ..] => AnchorStatus::Unmodified {
-                start_line: *start,
-                end_line: *end,
-            },
-            [] => AnchorStatus::changed(),
-        });
+        return Ok(status_from_spans(fallback::find_windows(
+            source,
+            n,
+            &record.hash,
+        )));
     }
     let Some(parsed) = parsed else {
         return Ok(AnchorStatus::changed());
     };
     let hits = find_kind_hash(parsed, &record.node_kind, &record.hash)?;
-    Ok(match hits.as_slice() {
-        [hit, ..] => AnchorStatus::Unmodified {
-            start_line: hit.start_line,
-            end_line: hit.end_line,
-        },
-        [] => AnchorStatus::changed(),
-    })
+    Ok(status_from_spans(
+        hits.into_iter()
+            .map(|hit| (hit.start_line, hit.end_line))
+            .collect(),
+    ))
+}
+
+pub fn format_spans(spans: &[(usize, usize)]) -> String {
+    spans
+        .iter()
+        .map(|(start, end)| format_range(*start, *end))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 pub fn format_location(file: &str, status: &AnchorStatus) -> String {
@@ -66,6 +113,183 @@ pub fn format_location(file: &str, status: &AnchorStatus) -> String {
             start_line: Some(start_line),
             end_line: Some(end_line),
         } => format!("{file}:{}", format_range(*start_line, *end_line)),
-        AnchorStatus::Changed { .. } => file.to_string(),
+        AnchorStatus::Ambiguous { spans } if !spans.is_empty() => {
+            format!("{file}:{}", format_spans(spans))
+        }
+        AnchorStatus::Changed { .. } | AnchorStatus::Ambiguous { .. } => file.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hash::hash_text;
+    use crate::parse::parse_file;
+    use std::sync::Once;
+
+    fn init_test_grammars() {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            if std::env::var_os("HIMO_GRAMMAR_DIR").is_none() {
+                std::env::set_var(
+                    "HIMO_GRAMMAR_DIR",
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/tests/grammars"),
+                );
+            }
+            if std::env::var_os("HIMO_OFFLINE").is_none() {
+                std::env::set_var("HIMO_OFFLINE", "1");
+            }
+        });
+    }
+
+    fn lines_record(hash: &str) -> LinkRecord {
+        LinkRecord {
+            tag: "notes.block".into(),
+            file: "notes/contract.txt".into(),
+            node_kind: "lines:1".into(),
+            hash: hash.into(),
+        }
+    }
+
+    fn ast_record(kind: &str, hash: &str) -> LinkRecord {
+        LinkRecord {
+            tag: "spec.item".into(),
+            file: "docs/spec.md".into(),
+            node_kind: kind.into(),
+            hash: hash.into(),
+        }
+    }
+
+    #[test]
+    fn helper_methods_distinguish_status() {
+        let unmodified = AnchorStatus::Unmodified {
+            start_line: 3,
+            end_line: 5,
+        };
+        let changed = AnchorStatus::changed();
+        let ambiguous = AnchorStatus::Ambiguous {
+            spans: vec![(3, 3), (12, 12)],
+        };
+
+        assert!(!unmodified.is_changed());
+        assert!(!unmodified.is_ambiguous());
+        assert!(!unmodified.needs_attention());
+        assert_eq!(unmodified.label(), "unchanged");
+        assert!(unmodified.covers_line(4));
+        assert!(!unmodified.covers_line(6));
+
+        assert!(changed.is_changed());
+        assert!(!changed.is_ambiguous());
+        assert!(changed.needs_attention());
+        assert_eq!(changed.label(), "changed");
+        assert!(!changed.covers_line(3));
+
+        assert!(!ambiguous.is_changed());
+        assert!(ambiguous.is_ambiguous());
+        assert!(ambiguous.needs_attention());
+        assert_eq!(ambiguous.label(), "ambiguous");
+        assert!(ambiguous.covers_line(3));
+        assert!(ambiguous.covers_line(12));
+        assert!(!ambiguous.covers_line(7));
+    }
+
+    #[test]
+    fn format_location_lists_every_ambiguous_span() {
+        let single = AnchorStatus::Ambiguous {
+            spans: vec![(3, 3), (12, 12)],
+        };
+        assert_eq!(
+            format_location("docs/spec.md", &single),
+            "docs/spec.md:3,12"
+        );
+
+        let ranges = AnchorStatus::Ambiguous {
+            spans: vec![(3, 5), (10, 12)],
+        };
+        assert_eq!(
+            format_location("docs/spec.md", &ranges),
+            "docs/spec.md:3-5,10-12"
+        );
+    }
+
+    #[test]
+    fn lines_fallback_reports_ambiguous_duplicates() {
+        let unique = "alpha\nbravo\ncharlie\n";
+        let hash = hash_text("bravo");
+        let record = lines_record(&hash);
+
+        assert_eq!(
+            locate_record(&record, unique, None).unwrap(),
+            AnchorStatus::Unmodified {
+                start_line: 2,
+                end_line: 2,
+            }
+        );
+
+        let duplicated = "alpha\nbravo\ncharlie\nbravo\n";
+        assert_eq!(
+            locate_record(&record, duplicated, None).unwrap(),
+            AnchorStatus::Ambiguous {
+                spans: vec![(2, 2), (4, 4)],
+            }
+        );
+
+        let missing = "alpha\ncharlie\n";
+        assert!(locate_record(&record, missing, None).unwrap().is_changed());
+    }
+
+    #[test]
+    fn ast_anchor_reports_ambiguous_duplicates() {
+        init_test_grammars();
+        let unique = "\
+# Spec
+
+## First
+- unique-item
+
+## Second
+- other
+";
+        let parsed = parse_file("docs/spec.md", unique)
+            .unwrap()
+            .expect("markdown grammar");
+        let hash = crate::parse::all_named_hits(&parsed)
+            .unwrap()
+            .into_iter()
+            .find(|hit| hit.kind == "list_item" && hit.start_line == 4)
+            .expect("list_item at line 4")
+            .hash;
+        let record = ast_record("list_item", &hash);
+
+        assert_eq!(
+            locate_record(&record, unique, Some(&parsed)).unwrap(),
+            AnchorStatus::Unmodified {
+                start_line: 4,
+                end_line: 5,
+            }
+        );
+
+        let duplicated = "\
+# Spec
+
+## First
+- unique-item
+
+## Second
+- other
+
+## Third
+- unique-item
+
+";
+        let parsed_dup = parse_file("docs/spec.md", duplicated)
+            .unwrap()
+            .expect("markdown grammar");
+        assert_eq!(
+            locate_record(&record, duplicated, Some(&parsed_dup)).unwrap(),
+            AnchorStatus::Ambiguous {
+                spans: vec![(4, 5), (10, 11)],
+            }
+        );
     }
 }

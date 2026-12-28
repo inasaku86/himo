@@ -1519,3 +1519,146 @@ fn unborn_head_explicit_missing_base_still_errors() {
         "{stderr}"
     );
 }
+
+const SPEC_UNIQUE: &str = "\
+# Spec
+
+## First
+- unique-item
+
+## Second
+- other
+";
+
+const SPEC_DUPLICATED: &str = "\
+# Spec
+
+## First
+- unique-item
+
+## Second
+- other
+
+## Third
+- unique-item
+
+";
+
+const NOTES_UNIQUE: &str = "alpha\nbravo\ncharlie\ndelta\n";
+const NOTES_DUPLICATED: &str = "alpha\nbravo\ncharlie\nbravo\ndelta\n";
+
+#[test]
+fn ast_anchor_duplicated_in_same_file_is_ambiguous() {
+    let repo = init_repo();
+    write(repo.path(), "docs/spec.md", SPEC_UNIQUE);
+    write(repo.path(), "docs/screen.md", SCREEN);
+    commit_all(repo.path(), "init");
+    link_kind(repo.path(), "spec.item", "docs/spec.md:4", "list_item");
+    link_kind(repo.path(), "spec.item", "docs/screen.md:3", "list");
+    commit_all(repo.path(), "link");
+    let before = read_links(repo.path());
+
+    write(repo.path(), "docs/spec.md", SPEC_DUPLICATED);
+
+    let check = run_check_drift(repo.path(), &["check"]);
+    assert!(check.contains("[spec.item]"), "{check}");
+    assert!(check.contains("docs/spec.md:4-5,10-11"), "{check}");
+    assert!(check.contains("  ambiguous"), "{check}");
+    assert!(check.contains("docs/screen.md:"), "{check}");
+    assert!(check.contains("  unchanged"), "{check}");
+
+    let verbose = run_check_drift(repo.path(), &["check", "-v"]);
+    assert!(verbose.contains("ambiguous"), "{verbose}");
+    assert!(
+        !verbose.contains("    before:") && !verbose.contains("    after:"),
+        "ambiguous anchors must not invent a before/after diff:\n{verbose}"
+    );
+
+    let shown = run_ok(repo.path(), &["show", "spec.item"]);
+    assert!(shown.contains("ambiguous"), "{shown}");
+    assert!(shown.contains("docs/spec.md:4-5,10-11"), "{shown}");
+
+    let shown_line = run_ok(repo.path(), &["show", "docs/spec.md:10"]);
+    assert!(shown_line.contains("[spec.item]"), "{shown_line}");
+    assert!(shown_line.contains("ambiguous"), "{shown_line}");
+
+    let update = run(repo.path(), &["update"]);
+    assert!(
+        !update.status.success(),
+        "update must refuse a guessed rewrite"
+    );
+    let stderr = String::from_utf8_lossy(&update.stderr);
+    assert!(stderr.contains("manual re-link"), "{stderr}");
+    assert!(stderr.contains("matches 2 locations"), "{stderr}");
+    assert!(
+        stderr.contains("re-link `spec.item` on a wider unique node"),
+        "{stderr}"
+    );
+    assert_eq!(read_links(repo.path()), before);
+
+    let unlinked = run_ok(repo.path(), &["unlink", "spec.item", "docs/spec.md:10"]);
+    assert!(unlinked.contains("unlinked 1 link(s)"), "{unlinked}");
+    let after_unlink = read_links(repo.path());
+    assert!(
+        !after_unlink.contains("spec.item  docs/spec.md"),
+        "{after_unlink}"
+    );
+    assert!(
+        after_unlink.contains("spec.item  docs/screen.md"),
+        "{after_unlink}"
+    );
+}
+
+#[test]
+fn lines_fallback_duplicated_in_same_file_is_ambiguous() {
+    let repo = init_repo();
+    write(repo.path(), "notes/contract.txt", NOTES_UNIQUE);
+    write(repo.path(), "docs/screen.md", SCREEN);
+    commit_all(repo.path(), "init");
+    run_ok(
+        repo.path(),
+        &[
+            "link",
+            "notes.block",
+            "notes/contract.txt:2",
+            "--lines",
+            "1",
+        ],
+    );
+    link_kind(repo.path(), "notes.block", "docs/screen.md:3", "list");
+    commit_all(repo.path(), "link");
+    let before = read_links(repo.path());
+
+    write(repo.path(), "notes/contract.txt", NOTES_DUPLICATED);
+
+    let check = run_check_drift(repo.path(), &["check"]);
+    assert!(check.contains("[notes.block]"), "{check}");
+    assert!(check.contains("notes/contract.txt:2,4"), "{check}");
+    assert!(check.contains("  ambiguous"), "{check}");
+    assert!(check.contains("docs/screen.md:"), "{check}");
+    assert!(check.contains("  unchanged"), "{check}");
+
+    let shown = run_ok(repo.path(), &["show", "notes.block"]);
+    assert!(shown.contains("ambiguous"), "{shown}");
+    assert!(shown.contains("notes/contract.txt:2,4"), "{shown}");
+
+    let shown_line = run_ok(repo.path(), &["show", "notes/contract.txt:4"]);
+    assert!(shown_line.contains("[notes.block]"), "{shown_line}");
+
+    let update = run(repo.path(), &["update"]);
+    assert!(!update.status.success());
+    let stderr = String::from_utf8_lossy(&update.stderr);
+    assert!(stderr.contains("manual re-link"), "{stderr}");
+    assert!(stderr.contains("matches 2 locations"), "{stderr}");
+    assert!(
+        stderr.contains("re-link `notes.block` on a wider unique node"),
+        "{stderr}"
+    );
+    assert_eq!(read_links(repo.path()), before);
+
+    let unlinked = run_ok(
+        repo.path(),
+        &["unlink", "notes.block", "notes/contract.txt:4"],
+    );
+    assert!(unlinked.contains("unlinked 1 link(s)"), "{unlinked}");
+}

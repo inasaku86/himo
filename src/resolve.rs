@@ -170,11 +170,7 @@ pub fn print_tag_block(
         .unwrap_or(0);
     for item in items {
         let loc = format_location(&item.record.file, &item.status);
-        let label = if item.status.is_changed() {
-            "changed"
-        } else {
-            "unchanged"
-        };
+        let label = item.status.label();
         println!("  {loc:<width$}  {label}");
         if verbose && item.status.is_changed() {
             if let Some(repo) = repo {
