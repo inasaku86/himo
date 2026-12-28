@@ -80,7 +80,7 @@ user.status  src/domain/user.ts  enum_declaration  8eb41c08
 
 2. 追跡対象のファイルを編集します。ここでは `docs/billing.md` の Status に `- pending` を追加したとします。
 
-3. `himo check` を実行します。アンカーに変化があったタグについて、紐づくすべての箇所が事実ベースの状態（`changed` / `unchanged`）付きで一覧表示されます。
+3. `himo check` を実行します。アンカーに変化があったタグについて、紐づくすべての箇所が事実ベースの状態（`changed` / `unchanged`）付きで一覧表示されます。変化があれば終了コードは `1`、変化がなければ `0` です。
 
 ```bash
 himo check
@@ -92,7 +92,7 @@ himo check
   src/domain/user.ts:1-4  unchanged
 ```
 
-追跡対象に変更がなければ何も出力されません。
+追跡対象に変更がなければ何も出力せず、終了コード `0` で終わります。
 
 4. 関連箇所を確認（必要なら更新）したら、ハッシュを最新化します。
 
@@ -109,7 +109,7 @@ user.status  docs/billing.md  list  e3ef4a8a
 user.status  src/domain/user.ts  enum_declaration  8eb41c08
 ```
 
-これで、次に追跡対象を変更するまで `himo check` は再び何も出力しなくなります。
+これで、次に追跡対象を変更するまで `himo check` は再び何も出力せず、終了コード `0` で終わります。
 
 ## `links` のフォーマット
 
@@ -138,13 +138,15 @@ user.status    src/domain/user.ts  enum_declaration  7f8e9a01
 himo link <tag> <file>:<line> [--kind <node_kind>] [--lines <N>]
 himo show [target]
 himo check [--base <ref> | --all]
-himo update
+himo update [tag...]
+himo unlink <tag> [target]
 ```
 
-- **`himo link`** — `<file>` をパースして `<line>` を囲む AST ノードを列挙し、一意な `(node_kind, hash)` アンカーを書き込みます。`--kind` または `--lines` を指定すると非対話で実行できます。
+- **`himo link`** — `<file>` をパースして `<line>` を囲む AST ノードを列挙し、一意な `(node_kind, hash)` アンカーを書き込みます。`--kind` または `--lines` を指定すると非対話で実行できます。タグは空にできず、空白や制御文字を含められず、先頭を `#` にできません。
 - **`himo show`** — リンク済み箇所の現在の行範囲と事実ベースの状態（`changed` / `unchanged`）を表示します。引数なしですべてのタグを出力します。`<target>` にはタグ名、`<file>:<line>`、`<file>` のいずれかを指定できます。まずタグ名に一致するものを探し、該当しなければ、行指定はその行を含む未変更の現在範囲を持つタグを、ファイル指定はそのファイルを参照するすべてのタグを選びます。
-- **`himo check`** — `git diff --name-only HEAD`（または `--base <ref>` / `--all`）を参照し、アンカーに変化があったタグごとに、関連するすべての箇所を `changed` または `unchanged` の状態付きで出力します。
-- **`himo update`** — 変更された `HEAD` 側のノードを `git diff HEAD -- <file>` のハンク経由で対応付け、ハッシュを再計算して `links` を書き換えます。削除された箇所や別ファイルへ移動した箇所はそのまま残し、手動で再リンクできるよう報告します。
+- **`himo check`** — `HEAD` または `--base <ref>` との差分に加え、未追跡ファイルも対象にします。`--all` では `links` に載っているすべてのファイルを見ます。アンカーに変化があったタグごとに、関連するすべての箇所を `changed` または `unchanged` の状態付きで出力します。変化があれば終了コード `1`、変化がなければ `0` です。
+- **`himo update`** — 変更された `HEAD` 側のノードを `git diff -U0 HEAD -- <file>` のハンク経由で対応付け、ハッシュを再計算して `links` を書き換えます。タグを指定すると、そのタグだけを更新します。削除された箇所や別ファイルへ移動した箇所はそのまま残し、手動で再リンクできるよう報告します。挿入行と編集が重なって対応先を一意に決められない場合も、手動での再リンクを求めます。
+- **`himo unlink`** — リンクを外します。`himo unlink <tag>` はそのタグのリンクをすべて外します。`himo unlink <tag> <file>` は、アンカーがずれていてもファイルが削除されていても、そのファイル内の指定タグを外します。`himo unlink <tag> <file>:<line>` は、現在の未変更範囲がその行を含むリンクを外します。
 
 編集前にリンク箇所を確認する例:
 

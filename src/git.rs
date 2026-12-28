@@ -38,6 +38,15 @@ pub fn changed_files(repo: &Path, base: Option<&str>) -> Result<Vec<String>> {
         .map(|l| l.trim().replace('\\', "/"))
         .filter(|l| !l.is_empty())
         .collect();
+    // `git diff` ignores untracked files; include them so `himo check` sees
+    // linked files that were never added, or were added after the last commit.
+    let untracked = git(repo, &["ls-files", "--others", "--exclude-standard"])?;
+    files.extend(
+        untracked
+            .lines()
+            .map(|l| l.trim().replace('\\', "/"))
+            .filter(|l| !l.is_empty()),
+    );
     files.sort();
     files.dedup();
     Ok(files)
@@ -56,7 +65,7 @@ pub fn show_head(repo: &Path, file: &str) -> Result<Option<String>> {
 }
 
 pub fn diff_file(repo: &Path, file: &str) -> Result<String> {
-    git(repo, &["diff", "HEAD", "--", file])
+    git(repo, &["diff", "-U0", "HEAD", "--", file])
 }
 
 #[derive(Clone, Debug)]
@@ -109,8 +118,9 @@ pub fn map_line(old_line: usize, hunks: &[Hunk]) -> Option<usize> {
     for hunk in hunks {
         let old_end = hunk.old_start + hunk.old_count;
         if hunk.old_count == 0 {
-            // insertion before old_start; lines at/after old_start shift
-            if old_line >= hunk.old_start {
+            // Unified diff `-U0` `@@ -k,0 +m,n @@` inserts n lines *after* old
+            // line k (`k == 0` means before line 1). Only later old lines shift.
+            if old_line > hunk.old_start {
                 delta += hunk.new_count as isize;
             }
             continue;
@@ -137,9 +147,37 @@ pub fn map_line(old_line: usize, hunks: &[Hunk]) -> Option<usize> {
 }
 
 pub fn map_span(start: usize, end: usize, hunks: &[Hunk]) -> Option<(usize, usize)> {
-    let new_start = map_line(start, hunks)?;
-    let new_end = map_line(end, hunks).unwrap_or(new_start);
-    Some((new_start.min(new_end), new_start.max(new_end)))
+    let mut new_start = map_line(start, hunks)?;
+    let mut new_end = map_line(end, hunks).unwrap_or(new_start);
+    if new_start > new_end {
+        std::mem::swap(&mut new_start, &mut new_end);
+    }
+    // A replacement that grew (insert + edit in one `-U0` hunk) maps the old
+    // start onto the first new line. Expand the span to the hunk's new range
+    // so overlapping sibling candidates stay visible to the updater.
+    for hunk in hunks {
+        if hunk.old_count == 0 || hunk.new_count == 0 {
+            continue;
+        }
+        let old_end = hunk.old_start + hunk.old_count - 1;
+        if start <= old_end && end >= hunk.old_start {
+            let hunk_new_end = hunk.new_start + hunk.new_count - 1;
+            new_start = new_start.min(hunk.new_start);
+            new_end = new_end.max(hunk_new_end);
+        }
+    }
+    Some((new_start, new_end))
+}
+
+/// True when a replacement hunk overlapping `[start, end]` changed line counts.
+pub fn replacement_changed_line_count(start: usize, end: usize, hunks: &[Hunk]) -> bool {
+    hunks.iter().any(|hunk| {
+        if hunk.old_count == 0 || hunk.new_count == hunk.old_count {
+            return false;
+        }
+        let old_end = hunk.old_start + hunk.old_count - 1;
+        start <= old_end && end >= hunk.old_start
+    })
 }
 
 pub fn read_worktree(repo: &Path, file: &str) -> Result<Option<String>> {
@@ -178,8 +216,55 @@ mod tests {
         let hunks = parse_hunks("@@ -2,0 +3,2 @@\n+added\n+lines\n");
         // insertion with old_count 0 at old line 2 means insert after line 2
         assert_eq!(map_line(1, &hunks), Some(1));
-        assert_eq!(map_line(2, &hunks), Some(4));
+        assert_eq!(map_line(2, &hunks), Some(2));
         assert_eq!(map_line(3, &hunks), Some(5));
+    }
+
+    #[test]
+    fn maps_insertion_before_line_1() {
+        let hunks = parse_hunks("@@ -0,0 +1,2 @@\n+one\n+two\n");
+        assert_eq!(map_line(1, &hunks), Some(3));
+        assert_eq!(map_line(2, &hunks), Some(4));
+        assert_eq!(map_span(1, 2, &hunks), Some((3, 4)));
+    }
+
+    #[test]
+    fn maps_insertion_immediately_before_line_5() {
+        let hunks = parse_hunks("@@ -4,0 +5,1 @@\n+pending\n");
+        assert_eq!(map_line(4, &hunks), Some(4));
+        assert_eq!(map_line(5, &hunks), Some(6));
+        assert_eq!(map_line(6, &hunks), Some(7));
+        assert_eq!(map_span(5, 5, &hunks), Some((6, 6)));
+    }
+
+    #[test]
+    fn maps_insertion_immediately_after_line_5() {
+        let hunks = parse_hunks("@@ -5,0 +6,1 @@\n+pending\n");
+        assert_eq!(map_line(4, &hunks), Some(4));
+        assert_eq!(map_line(5, &hunks), Some(5));
+        assert_eq!(map_line(6, &hunks), Some(7));
+        assert_eq!(map_span(5, 5, &hunks), Some((5, 5)));
+    }
+
+    #[test]
+    fn maps_replacement_of_line_5_with_two_lines() {
+        let hunks = parse_hunks("@@ -5,1 +5,2 @@\n-old\n+new-a\n+new-b\n");
+        assert_eq!(map_line(4, &hunks), Some(4));
+        assert_eq!(map_line(5, &hunks), Some(5));
+        assert_eq!(map_line(6, &hunks), Some(7));
+        assert_eq!(map_span(5, 5, &hunks), Some((5, 6)));
+        assert!(replacement_changed_line_count(5, 5, &hunks));
+    }
+
+    #[test]
+    fn parses_omitted_hunk_counts_as_one() {
+        let hunks = parse_hunks("@@ -5 +5,2 @@\n@@ -4,0 +5 @@\n");
+        assert_eq!(hunks[0].old_start, 5);
+        assert_eq!(hunks[0].old_count, 1);
+        assert_eq!(hunks[0].new_count, 2);
+        assert_eq!(hunks[1].old_start, 4);
+        assert_eq!(hunks[1].old_count, 0);
+        assert_eq!(hunks[1].new_count, 1);
     }
 
     #[test]

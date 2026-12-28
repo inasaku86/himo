@@ -80,7 +80,7 @@ Commit `links` with the rest of the tree.
 
 2. Edit a tracked file. Here `docs/billing.md` gains `- pending` under Status.
 
-3. Run `himo check`. Every location for a tag with a changed anchor is listed with factual status (`changed` / `unchanged`):
+3. Run `himo check`. Every location for a tag with a changed anchor is listed with factual status (`changed` / `unchanged`). The command exits `1` when drift is detected and `0` when the tree is clean:
 
 ```bash
 himo check
@@ -92,7 +92,7 @@ himo check
   src/domain/user.ts:1-4  unchanged
 ```
 
-A clean tree prints nothing.
+A clean tree prints nothing and exits `0`.
 
 4. After the related locations are reviewed (and updated if needed), refresh hashes:
 
@@ -109,7 +109,7 @@ user.status  docs/billing.md  list  e3ef4a8a
 user.status  src/domain/user.ts  enum_declaration  8eb41c08
 ```
 
-`himo check` is silent again until the next tracked change.
+`himo check` is silent again until the next tracked change, and exits `0`.
 
 ## `links` format
 
@@ -138,13 +138,15 @@ user.status    src/domain/user.ts  enum_declaration  7f8e9a01
 himo link <tag> <file>:<line> [--kind <node_kind>] [--lines <N>]
 himo show [target]
 himo check [--base <ref> | --all]
-himo update
+himo update [tag...]
+himo unlink <tag> [target]
 ```
 
-- **`himo link`** parses `<file>`, lists enclosing AST nodes at `<line>`, and writes a unique `(node_kind, hash)` anchor. Pass `--kind` or `--lines` to stay non-interactive.
+- **`himo link`** parses `<file>`, lists enclosing AST nodes at `<line>`, and writes a unique `(node_kind, hash)` anchor. Pass `--kind` or `--lines` to stay non-interactive. Tags must be non-empty, must not contain whitespace or control characters, and must not start with `#`.
 - **`himo show`** prints linked locations with resolved current line ranges and factual status (`changed` / `unchanged`). With no target it prints every tag. `<target>` may be a tag name, `<file>:<line>`, or `<file>`. A tag name is matched first; otherwise a line selects tags whose current unmodified span covers that line, and a file selects every tag that references it.
-- **`himo check`** looks at `git diff --name-only HEAD` (or `--base <ref>` / `--all`). For every tag with a changed anchor it prints each related location with factual status: `changed` or `unchanged`.
-- **`himo update`** maps each changed `HEAD` node through `git diff HEAD -- <file>` hunks, recomputes the hash, and rewrites `links`. Deleted or cross-file moves are left untouched and reported for manual re-linking.
+- **`himo check`** looks at changed tracked files versus `HEAD` (or `--base <ref>` / `--all`) and also includes untracked files. For every tag with a changed anchor it prints each related location with factual status: `changed` or `unchanged`. It exits `1` when any linked anchor changed and `0` when the tree is clean.
+- **`himo update`** maps each changed `HEAD` node through `git diff -U0 HEAD -- <file>` hunks, recomputes the hash, and rewrites `links`. Pass one or more tags to refresh only those tags. Deleted or cross-file moves are left untouched and reported for manual re-linking. Ambiguous remaps, such as a sibling inserted beside an edited node, also require a manual re-link.
+- **`himo unlink`** removes links. `himo unlink <tag>` drops every link with that tag. `himo unlink <tag> <file>` drops that tag in one file, even if the anchor drifted or the file was deleted. `himo unlink <tag> <file>:<line>` drops links whose current unmodified span covers that line.
 
 Inspect locations before editing:
 

@@ -75,11 +75,58 @@ fn link_kind(repo: &Path, tag: &str, target: &str, kind: &str) {
     run_ok(repo, &["link", tag, target, "--kind", kind]);
 }
 
-fn assert_check_clean(out: &str) {
-    assert!(
-        out.trim().is_empty(),
-        "expected no checklist (0 false positives), got:\n{out}"
+fn run_check_drift(repo: &Path, args: &[&str]) -> String {
+    let output = run(repo, args);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "expected himo {:?} to exit 1 on drift\nstdout:\n{}\nstderr:\n{}",
+        args,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
+    assert!(
+        output.stderr.is_empty(),
+        "drift check must keep stderr empty, got:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn run_check_clean(repo: &Path, args: &[&str]) {
+    let output = run(repo, args);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "expected himo {:?} to exit 0 when clean\nstdout:\n{}\nstderr:\n{}",
+        args,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "clean check must keep stdout empty, got:\n{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "clean check must keep stderr empty, got:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn hash_for(links: &str, tag: &str, file: &str, kind: &str) -> String {
+    links
+        .lines()
+        .find(|line| {
+            let cols: Vec<_> = line.split_whitespace().collect();
+            cols.len() == 4 && cols[0] == tag && cols[1] == file && cols[2] == kind
+        })
+        .unwrap_or_else(|| panic!("missing {tag} {file} {kind} in:\n{links}"))
+        .split_whitespace()
+        .nth(3)
+        .unwrap()
+        .to_string()
 }
 
 const BILLING: &str = "\
@@ -139,6 +186,32 @@ const BILLING_WITHOUT_ACTIVE: &str = "\
 
 ## Status
 - inactive
+
+## Retry
+- retry once
+- retry twice
+";
+
+const BILLING_PENDING_BEFORE_INACTIVE: &str = "\
+# Billing
+
+## Status
+- active
+- pending
+- inactive
+
+## Retry
+- retry once
+- retry twice
+";
+
+const BILLING_PENDING_AND_INACTIVE_UPDATED: &str = "\
+# Billing
+
+## Status
+- active
+- pending
+- inactive-updated
 
 ## Retry
 - retry once
@@ -222,7 +295,7 @@ fn append_inside_tracked_list_is_changed() {
 
     write(repo.path(), "docs/billing.md", BILLING_PENDING);
 
-    let out = run_ok(repo.path(), &["check"]);
+    let out = run_check_drift(repo.path(), &["check"]);
     assert!(out.contains("[user.status]"), "{out}");
     assert!(out.contains("docs/billing.md"), "{out}");
     assert!(out.contains("  changed"), "{out}");
@@ -240,8 +313,7 @@ fn sibling_outside_tracked_node_is_unmodified() {
 
     write(repo.path(), "docs/billing.md", BILLING_EXTRA);
 
-    let out = run_ok(repo.path(), &["check"]);
-    assert_check_clean(&out);
+    run_check_clean(repo.path(), &["check"]);
 }
 
 #[test]
@@ -265,7 +337,7 @@ fn different_tags_on_sibling_list_items() {
 
     write(repo.path(), "docs/billing.md", BILLING_INACTIVE_UPDATED);
 
-    let out = run_ok(repo.path(), &["check"]);
+    let out = run_check_drift(repo.path(), &["check"]);
     assert!(out.contains("[user.status.inactive]"), "{out}");
     assert!(!out.contains("[user.status.active]"), "{out}");
 }
@@ -290,7 +362,7 @@ fn check_base_all_and_peer_ranges() {
 
     write(repo.path(), "docs/screen.md", SCREEN_PENDING);
 
-    let default_out = run_ok(repo.path(), &["check"]);
+    let default_out = run_check_drift(repo.path(), &["check"]);
     assert!(default_out.contains("[user.status]"), "{default_out}");
     assert!(default_out.contains("docs/screen.md"), "{default_out}");
     assert!(default_out.contains("  changed"), "{default_out}");
@@ -309,10 +381,10 @@ fn check_base_all_and_peer_ranges() {
     .trim()
     .to_string();
     git(repo.path(), &["checkout", "-b", "topic"]);
-    let base_out = run_ok(repo.path(), &["check", "--base", &base]);
+    let base_out = run_check_drift(repo.path(), &["check", "--base", &base]);
     assert!(base_out.contains("[user.status]"), "{base_out}");
 
-    let all_out = run_ok(repo.path(), &["check", "--all"]);
+    let all_out = run_check_drift(repo.path(), &["check", "--all"]);
     assert!(all_out.contains("[user.status]"), "{all_out}");
     assert!(
         all_out.contains("src/domain/user.ts:1-4") || all_out.contains("src/domain/user.ts:1-"),
@@ -332,7 +404,7 @@ fn update_rewrites_hash_after_edit() {
 
     let before = read_links(repo.path());
     write(repo.path(), "docs/billing.md", BILLING_PENDING);
-    let check_before = run_ok(repo.path(), &["check"]);
+    let check_before = run_check_drift(repo.path(), &["check"]);
     assert!(check_before.contains("  changed"), "{check_before}");
 
     let update_out = run_ok(repo.path(), &["update"]);
@@ -340,11 +412,7 @@ fn update_rewrites_hash_after_edit() {
     let after = read_links(repo.path());
     assert_ne!(before, after);
 
-    let check_after = run_ok(repo.path(), &["check"]);
-    assert!(
-        check_after.trim().is_empty(),
-        "expected clean check after update, got:\n{check_after}"
-    );
+    run_check_clean(repo.path(), &["check"]);
 }
 
 #[test]
@@ -433,14 +501,13 @@ fn lines_fallback_for_unsupported_extension() {
         "notes/contract.txt",
         "alpha\nbravo\nCHARLIE\ndelta\n",
     );
-    let out = run_ok(repo.path(), &["check"]);
+    let out = run_check_drift(repo.path(), &["check"]);
     assert!(out.contains("[notes.block]"), "{out}");
     assert!(out.contains("notes/contract.txt"), "{out}");
     assert!(out.contains("docs/screen.md:"), "{out}");
 
     run_ok(repo.path(), &["update"]);
-    let after = run_ok(repo.path(), &["check"]);
-    assert!(after.trim().is_empty(), "{after}");
+    run_check_clean(repo.path(), &["check"]);
 }
 
 #[test]
@@ -480,7 +547,7 @@ fn wasm_terraform_link_check_and_update() {
 
     write(repo.path(), "infra/main.tf", MAIN_TF_V2);
 
-    let check_before = run_ok(repo.path(), &["check"]);
+    let check_before = run_check_drift(repo.path(), &["check"]);
     assert!(check_before.contains("[storage.logs]"), "{check_before}");
     assert!(check_before.contains("infra/main.tf"), "{check_before}");
     assert!(check_before.contains("  changed"), "{check_before}");
@@ -493,11 +560,7 @@ fn wasm_terraform_link_check_and_update() {
     assert_ne!(before, after);
     assert!(after.contains("  block  "), "{after}");
 
-    let check_after = run_ok(repo.path(), &["check"]);
-    assert!(
-        check_after.trim().is_empty(),
-        "expected clean check after terraform update, got:\n{check_after}"
-    );
+    run_check_clean(repo.path(), &["check"]);
 }
 
 #[test]
@@ -663,4 +726,388 @@ fn show_unknown_tag_is_an_error() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("no links match 'no.such.tag'"), "{stderr}");
+}
+
+fn pending_list_item_hash() -> String {
+    let repo = init_repo();
+    write(
+        repo.path(),
+        "docs/billing.md",
+        BILLING_PENDING_BEFORE_INACTIVE,
+    );
+    commit_all(repo.path(), "init");
+    link_kind(repo.path(), "tmp.pending", "docs/billing.md:5", "list_item");
+    hash_for(
+        &read_links(repo.path()),
+        "tmp.pending",
+        "docs/billing.md",
+        "list_item",
+    )
+}
+
+#[test]
+fn update_does_not_rebind_when_line_is_inserted_before_linked_item() {
+    let repo = init_repo();
+    write(repo.path(), "docs/billing.md", BILLING);
+    commit_all(repo.path(), "init");
+    link_kind(
+        repo.path(),
+        "user.status.inactive",
+        "docs/billing.md:5",
+        "list_item",
+    );
+    commit_all(repo.path(), "link");
+    let before = read_links(repo.path());
+    let original = hash_for(
+        &before,
+        "user.status.inactive",
+        "docs/billing.md",
+        "list_item",
+    );
+    let pending = pending_list_item_hash();
+    assert_ne!(original, pending);
+
+    write(
+        repo.path(),
+        "docs/billing.md",
+        BILLING_PENDING_BEFORE_INACTIVE,
+    );
+    run_check_clean(repo.path(), &["check"]);
+
+    let update = run(repo.path(), &["update"]);
+    assert!(
+        update.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&update.stdout),
+        String::from_utf8_lossy(&update.stderr)
+    );
+    let after = read_links(repo.path());
+    assert_eq!(
+        hash_for(
+            &after,
+            "user.status.inactive",
+            "docs/billing.md",
+            "list_item"
+        ),
+        original
+    );
+    assert!(!after.contains(&pending), "{after}");
+
+    let shown = run_ok(repo.path(), &["show", "user.status.inactive"]);
+    assert!(shown.contains("docs/billing.md:6"), "{shown}");
+    assert!(!shown.contains("docs/billing.md:5 "), "{shown}");
+}
+
+#[test]
+fn update_does_not_rebind_when_inserted_line_precedes_edited_item() {
+    let repo = init_repo();
+    write(repo.path(), "docs/billing.md", BILLING);
+    commit_all(repo.path(), "init");
+    link_kind(
+        repo.path(),
+        "user.status.inactive",
+        "docs/billing.md:5",
+        "list_item",
+    );
+    commit_all(repo.path(), "link");
+    let before = read_links(repo.path());
+    let original = hash_for(
+        &before,
+        "user.status.inactive",
+        "docs/billing.md",
+        "list_item",
+    );
+    let pending = pending_list_item_hash();
+
+    write(
+        repo.path(),
+        "docs/billing.md",
+        BILLING_PENDING_AND_INACTIVE_UPDATED,
+    );
+    let check = run_check_drift(repo.path(), &["check"]);
+    assert!(check.contains("[user.status.inactive]"), "{check}");
+
+    let update = run(repo.path(), &["update"]);
+    let after = read_links(repo.path());
+    let current = hash_for(
+        &after,
+        "user.status.inactive",
+        "docs/billing.md",
+        "list_item",
+    );
+    assert_ne!(
+        current, pending,
+        "update must not re-bind to the inserted sibling:\n{after}"
+    );
+    if update.status.success() {
+        assert_ne!(current, original, "{after}");
+        let shown = run_ok(repo.path(), &["show", "user.status.inactive"]);
+        assert!(
+            shown.contains("docs/billing.md:6"),
+            "updated anchor should stay on the edited item, got:\n{shown}"
+        );
+    } else {
+        let stderr = String::from_utf8_lossy(&update.stderr);
+        assert!(
+            stderr.contains("re-link") || stderr.contains("manual"),
+            "{stderr}"
+        );
+        assert_eq!(after, before, "failed update must leave links unchanged");
+    }
+}
+
+#[test]
+fn update_does_not_rebind_lines_fallback_to_inserted_line() {
+    let repo = init_repo();
+    write(
+        repo.path(),
+        "notes/contract.txt",
+        "alpha\nbravo\ncharlie\ndelta\n",
+    );
+    commit_all(repo.path(), "init");
+    run_ok(
+        repo.path(),
+        &[
+            "link",
+            "notes.block",
+            "notes/contract.txt:3",
+            "--lines",
+            "1",
+        ],
+    );
+    commit_all(repo.path(), "link");
+    let before = read_links(repo.path());
+    let original = hash_for(&before, "notes.block", "notes/contract.txt", "lines:1");
+
+    write(
+        repo.path(),
+        "notes/contract.txt",
+        "alpha\nbravo\nINSERTED\ncharlie\ndelta\n",
+    );
+    run_ok(repo.path(), &["update"]);
+    let after = read_links(repo.path());
+    assert_eq!(
+        hash_for(&after, "notes.block", "notes/contract.txt", "lines:1"),
+        original
+    );
+    let shown = run_ok(repo.path(), &["show", "notes.block"]);
+    assert!(shown.contains("notes/contract.txt:4"), "{shown}");
+
+    write(
+        repo.path(),
+        "notes/contract.txt",
+        "alpha\nbravo\nINSERTED\nCHARLIE\ndelta\n",
+    );
+    let update = run(repo.path(), &["update"]);
+    let after_edit = read_links(repo.path());
+    let current = hash_for(&after_edit, "notes.block", "notes/contract.txt", "lines:1");
+    let inserted_hash = {
+        let scratch = init_repo();
+        write(scratch.path(), "notes/contract.txt", "INSERTED\n");
+        commit_all(scratch.path(), "init");
+        run_ok(
+            scratch.path(),
+            &[
+                "link",
+                "tmp.inserted",
+                "notes/contract.txt:1",
+                "--lines",
+                "1",
+            ],
+        );
+        hash_for(
+            &read_links(scratch.path()),
+            "tmp.inserted",
+            "notes/contract.txt",
+            "lines:1",
+        )
+    };
+    assert_ne!(current, inserted_hash, "{after_edit}");
+    if !update.status.success() {
+        assert_eq!(after_edit, after);
+    }
+}
+
+#[test]
+fn check_detects_untracked_linked_file() {
+    let repo = init_repo();
+    write(repo.path(), "README.md", "seed\n");
+    commit_all(repo.path(), "init");
+
+    write(
+        repo.path(),
+        "docs/draft.md",
+        "# Draft\n\n- active\n- inactive\n",
+    );
+    link_kind(repo.path(), "draft.status", "docs/draft.md:3", "list");
+
+    write(
+        repo.path(),
+        "docs/draft.md",
+        "# Draft\n\n- active\n- inactive\n- pending\n",
+    );
+    let out = run_check_drift(repo.path(), &["check"]);
+    assert!(out.contains("[draft.status]"), "{out}");
+    assert!(out.contains("docs/draft.md"), "{out}");
+    assert!(out.contains("  changed"), "{out}");
+}
+
+#[test]
+fn update_specific_tag_leaves_other_drifted_tags() {
+    let repo = init_repo();
+    write(repo.path(), "docs/billing.md", BILLING);
+    write(repo.path(), "docs/screen.md", SCREEN);
+    commit_all(repo.path(), "init");
+    link_kind(repo.path(), "user.status", "docs/billing.md:5", "list");
+    link_kind(repo.path(), "screen.status", "docs/screen.md:3", "list");
+    commit_all(repo.path(), "link");
+    let before = read_links(repo.path());
+    let screen_hash = hash_for(&before, "screen.status", "docs/screen.md", "list");
+
+    write(repo.path(), "docs/billing.md", BILLING_PENDING);
+    write(repo.path(), "docs/screen.md", SCREEN_PENDING);
+
+    let update_out = run_ok(repo.path(), &["update", "user.status"]);
+    assert!(update_out.contains("updated"), "{update_out}");
+    let after = read_links(repo.path());
+    assert_eq!(
+        hash_for(&after, "screen.status", "docs/screen.md", "list"),
+        screen_hash
+    );
+    assert_ne!(
+        hash_for(&after, "user.status", "docs/billing.md", "list"),
+        hash_for(&before, "user.status", "docs/billing.md", "list")
+    );
+
+    let check = run_check_drift(repo.path(), &["check"]);
+    assert!(check.contains("[screen.status]"), "{check}");
+    assert!(!check.contains("[user.status]"), "{check}");
+}
+
+#[test]
+fn update_unknown_tag_errors_without_writing_links() {
+    let repo = init_repo();
+    write(repo.path(), "docs/billing.md", BILLING);
+    commit_all(repo.path(), "init");
+    link_kind(repo.path(), "user.status", "docs/billing.md:5", "list");
+    commit_all(repo.path(), "link");
+    write(repo.path(), "docs/billing.md", BILLING_PENDING);
+    let before = read_links(repo.path());
+
+    let output = run(repo.path(), &["update", "no.such.tag"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unknown tag"), "{stderr}");
+    assert_eq!(read_links(repo.path()), before);
+}
+
+#[test]
+fn unlink_tag_file_and_line_forms() {
+    let repo = seed_show_repo();
+    let before = read_links(repo.path());
+    assert!(before.contains("user.status"));
+    assert!(before.contains("billing.retry"));
+
+    let out = run_ok(repo.path(), &["unlink", "user.status", "docs/billing.md:5"]);
+    assert!(out.contains("unlinked 1 link(s)"), "{out}");
+    let after_line = read_links(repo.path());
+    assert!(
+        !after_line.contains("user.status  docs/billing.md"),
+        "{after_line}"
+    );
+    assert!(
+        after_line.contains("user.status  src/domain/user.ts"),
+        "{after_line}"
+    );
+    assert!(after_line.contains("billing.retry"), "{after_line}");
+
+    let out = run_ok(repo.path(), &["unlink", "notes.block", "docs/screen.md"]);
+    assert!(out.contains("unlinked 1 link(s)"), "{out}");
+    let after_file = read_links(repo.path());
+    assert!(
+        !after_file.contains("notes.block  docs/screen.md"),
+        "{after_file}"
+    );
+    assert!(
+        after_file.contains("notes.block  notes/contract.txt"),
+        "{after_file}"
+    );
+
+    let out = run_ok(repo.path(), &["unlink", "billing.retry"]);
+    assert!(out.contains("unlinked 1 link(s)"), "{out}");
+    let after_tag = read_links(repo.path());
+    assert!(!after_tag.contains("billing.retry"), "{after_tag}");
+}
+
+#[test]
+fn unlink_errors_when_nothing_matches_or_anchor_drifted() {
+    let repo = seed_show_repo();
+    let before = read_links(repo.path());
+
+    let missing = run(repo.path(), &["unlink", "no.such.tag"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no links match"));
+    assert_eq!(read_links(repo.path()), before);
+
+    let miss_line = run(repo.path(), &["unlink", "user.status", "docs/billing.md:1"]);
+    assert!(!miss_line.status.success());
+    assert_eq!(read_links(repo.path()), before);
+
+    write(repo.path(), "docs/billing.md", BILLING_PENDING);
+    let drifted = run(repo.path(), &["unlink", "user.status", "docs/billing.md:5"]);
+    assert!(!drifted.status.success());
+    let stderr = String::from_utf8_lossy(&drifted.stderr);
+    assert!(
+        stderr.contains("himo unlink user.status docs/billing.md"),
+        "{stderr}"
+    );
+    assert_eq!(read_links(repo.path()), before);
+
+    let out = run_ok(repo.path(), &["unlink", "user.status", "docs/billing.md"]);
+    assert!(out.contains("unlinked 1 link(s)"), "{out}");
+}
+
+#[test]
+fn unlink_file_works_after_file_deleted() {
+    let repo = seed_show_repo();
+    fs::remove_file(repo.path().join("docs/screen.md")).unwrap();
+    let out = run_ok(repo.path(), &["unlink", "notes.block", "docs/screen.md"]);
+    assert!(out.contains("unlinked 1 link(s)"), "{out}");
+    let after = read_links(repo.path());
+    assert!(!after.contains("docs/screen.md"), "{after}");
+}
+
+#[test]
+fn link_rejects_invalid_tags_without_writing_links() {
+    let repo = init_repo();
+    write(repo.path(), "docs/billing.md", BILLING);
+    commit_all(repo.path(), "init");
+
+    for tag in ["bad tag", "#hidden", ""] {
+        let output = run(
+            repo.path(),
+            &["link", tag, "docs/billing.md:5", "--kind", "list"],
+        );
+        assert!(
+            !output.status.success(),
+            "tag {tag:?} should be rejected\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            !repo.path().join("links").exists() || read_links(repo.path()).trim().is_empty(),
+            "invalid tag must not write links"
+        );
+    }
+
+    let spaced = run(
+        repo.path(),
+        &["link", "bad tag", "docs/billing.md:5", "--kind", "list"],
+    );
+    assert!(String::from_utf8_lossy(&spaced.stderr).contains("whitespace"));
+    let hashed = run(
+        repo.path(),
+        &["link", "#hidden", "docs/billing.md:5", "--kind", "list"],
+    );
+    assert!(String::from_utf8_lossy(&hashed.stderr).contains('#'));
 }
