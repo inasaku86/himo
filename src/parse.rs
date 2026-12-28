@@ -385,6 +385,17 @@ pub fn format_range(start: usize, end: usize) -> String {
     }
 }
 
+/// Inclusive 1-based line overlap. Returns 0 when the spans are disjoint.
+pub fn overlap_lines(a0: usize, a1: usize, b0: usize, b1: usize) -> usize {
+    let start = a0.max(b0);
+    let end = a1.min(b1);
+    if end < start {
+        0
+    } else {
+        end - start + 1
+    }
+}
+
 /// Compact single-line preview of node or snippet text.
 pub fn compact_preview(text: &str) -> String {
     const CAP: usize = 72;

@@ -359,7 +359,7 @@ pub fn map_span(start: usize, end: usize, hunks: &[Hunk]) -> Option<(usize, usiz
     }
     // A replacement that grew (insert + edit in one `-U0` hunk) maps the old
     // start onto the first new line. Expand the span to the hunk's new range
-    // so overlapping sibling candidates stay visible to the updater.
+    // so overlapping sibling candidates stay visible to `himo sync`.
     for hunk in hunks {
         if hunk.old_count == 0 || hunk.new_count == 0 {
             continue;
