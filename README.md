@@ -8,7 +8,7 @@ English | [日本語](README.ja.md)
 
 `himo` is a local CLI that keeps spec and source locations in sync without putting tags or comments in Markdown or code.
 
-You group related locations under a tag in a single sorted `links` file. `himo show` inspects the current linked locations for a tag, a file, or a line. After an edit, `himo check` prints a deterministic candidate list of every related location for tags whose anchors changed or became ambiguous.
+You group related locations under a tag in a single sorted `links` file. `himo show` inspects the current linked locations for a tag, a file, or a line. After an edit, `himo check` prints a deterministic candidate list of every related location for tags whose anchors changed or became ambiguous. `himo update` refreshes hashes and skips nodes already matched as `unchanged`. When several replacement candidates remain, `himo relink <tag> <file>:<line>` replaces the drifted record in one command.
 
 ## Install
 
@@ -92,7 +92,7 @@ himo check
   src/domain/user.ts:1-4  unchanged
 ```
 
-Pass `-v` / `--diff` to print compact before/after snippets under each `changed` anchor:
+Pass `-v` / `--diff` to print compact before/after snippets under each `changed` anchor. When the changed file is not in `HEAD`, `-v` also lists unclaimed candidate nodes of the same `node_kind`:
 
 ```bash
 himo check -v
@@ -130,6 +130,8 @@ user.status  src/domain/user.ts  enum_declaration  8eb41c08
 
 `himo check` is silent again until the next tracked change, and exits `0`.
 
+If `himo update` cannot uniquely remap a changed anchor, it leaves `links` unchanged, prints numbered candidate line ranges with one-line previews, and suggests `himo relink <tag> <file>:<line>`.
+
 ## `links` format
 
 One record per line, four columns, lexicographically sorted:
@@ -158,13 +160,15 @@ himo link <tag> <file>:<line> [--kind <node_kind>] [--lines <N>]
 himo show [target]
 himo check [--base <ref> | --all] [-v | --diff]
 himo update [tag...]
+himo relink <tag> <file>:<line> [--kind <node_kind>] [--lines <N>]
 himo unlink <tag> [target]
 ```
 
 - **`himo link`** parses `<file>`, lists enclosing AST nodes at `<line>`, and writes a unique `(node_kind, hash)` anchor. Pass `--kind` or `--lines` to stay non-interactive. Tags must be non-empty, must not contain whitespace or control characters, and must not start with `#`.
 - **`himo show`** prints linked locations with resolved current line ranges and factual status (`changed` / `ambiguous` / `unchanged`). When an anchor is `changed` and the file exists in `HEAD`, the old span is mapped through `git diff -U0` hunks so the output still includes a line range. Untracked, deleted, or otherwise unmappable files fall back to `<file>  changed`. An `ambiguous` anchor lists every current match as `<file>:<r1>,<r2>,...`. With no target it prints every tag. `<target>` may be a tag name, `<file>:<line>`, or `<file>`. A tag name is matched first; otherwise a line selects tags whose current unmodified span, or any span of an ambiguous match, covers that line, and a file selects every tag that references it.
-- **`himo check`** looks at changed tracked files versus `HEAD` (or `--base <ref>` / `--all`) and also includes untracked files. For every tag with a changed or ambiguous anchor it prints each related location with factual status: `changed`, `ambiguous`, or `unchanged`. Changed anchors include the mapped worktree line range when the file exists in `HEAD`. Ambiguous anchors list every matched range. Pass `-v` / `--diff` to print compact indented before/after snippets under each changed anchor (`HEAD` node text versus the mapped worktree node or lines). Ambiguous anchors stay a single status line. Snippets longer than 12 lines are truncated. Default `himo check` stays a flat one-line-per-anchor list. It exits `1` when any linked anchor changed or became ambiguous and `0` when the tree is clean.
-- **`himo update`** maps each changed `HEAD` node through `git diff -U0 HEAD -- <file>` hunks, recomputes the hash, and rewrites `links`. Pass one or more tags to refresh only those tags. If a file is not in `HEAD` yet (new or untracked before the first commit) and the record uses an AST `node_kind`, `himo update` rewrites the hash when the worktree file contains exactly one node of that kind. Zero or multiple matches, or a `lines:N` fallback, leave the record unchanged and report a manual re-link explaining that the file is not in `HEAD`. Deleted or cross-file moves are left untouched and reported for manual re-linking. Ambiguous remaps, such as a sibling inserted beside an edited node, also require a manual re-link. If a previously unique `(node_kind, hash)` now matches two or more locations, `himo update` leaves that record unchanged and asks you to re-link the tag on a wider unique node.
+- **`himo check`** looks at changed tracked files versus `HEAD` (or `--base <ref>` / `--all`) and also includes untracked files. For every tag with a changed or ambiguous anchor it prints each related location with factual status: `changed`, `ambiguous`, or `unchanged`. Changed anchors include the mapped worktree line range when the file exists in `HEAD`. Ambiguous anchors list every matched range. Pass `-v` / `--diff` to print compact indented before/after snippets under each changed anchor (`HEAD` node text versus the mapped worktree node or lines). When a changed record's file is not in `HEAD`, `-v` also prints unclaimed worktree nodes of the same `node_kind` (nodes already matched as `unchanged` by other records in that file are omitted) as `candidates:` with `<file>:<start>-<end>` and a one-line preview, capped at 5. Ambiguous anchors stay a single status line. Snippets longer than 12 lines are truncated. Default `himo check` stays a flat one-line-per-anchor list. It exits `1` when any linked anchor changed or became ambiguous and `0` when the tree is clean.
+- **`himo update`** maps each changed `HEAD` node through `git diff -U0 HEAD -- <file>` hunks, recomputes the hash, and rewrites `links`. Pass one or more tags to refresh only those tags. For both committed and uncommitted files, nodes already matched as `unchanged` by any record in that file are treated as claimed. If the hunk remap cannot choose a unique replacement, or the file is not in `HEAD`, `himo update` looks at remaining unclaimed nodes of the same `node_kind`. Exactly one unclaimed candidate whose hash is unique in the file is applied automatically — for example, editing one row of a Markdown table or list while the other linked rows stay `unchanged`. If several unclaimed candidates remain and both stdin and stdout are a TTY, `himo update` prints a numbered list with line ranges and one-line previews (plus the old `HEAD` preview when available) and waits for a number, or `0` / Enter to skip. In a non-interactive shell, or after a skip, `links` stays unchanged and the manual-action message lists those numbered candidates and suggests `himo relink <tag> <file>:<line>`. A `lines:N` fallback on a file that is not in `HEAD` still needs a manual re-link. Deleted or cross-file moves are left untouched and reported for manual re-linking. Ambiguous remaps, such as a sibling inserted beside an edited node, also require a manual re-link when more than one unclaimed candidate remains. If a previously unique `(node_kind, hash)` now matches two or more locations, `himo update` leaves that record unchanged and asks you to re-link the tag on a wider unique node.
+- **`himo relink`** replaces an existing `(tag, file)` record with the anchor at `<file>:<line>` in one command. If no record matches, it errors and suggests `himo link`. When `--kind` / `--lines` is omitted, a single existing record for that tag and file (or a single `changed` / `ambiguous` record) donates its `node_kind` or `lines:N`. If that kind is present at the target line and unique in the file, the old record is replaced and `himo` prints `relinked <tag>  <file>  <node_kind>  <new_hash>`. If the inherited kind is missing or not unique, the error lists the candidate kinds at that line, as `himo link` does. Multiple eligible records without `--kind` ask for `--kind <node_kind>`. Passing `--kind` or `--lines` replaces the matching record, or the single existing record for that tag and file, after the same uniqueness check.
 - **`himo unlink`** removes links. `himo unlink <tag>` drops every link with that tag. `himo unlink <tag> <file>` drops that tag in one file, even if the anchor drifted, became ambiguous, or the file was deleted. `himo unlink <tag> <file>:<line>` drops links whose current unmodified span, or any span of an ambiguous match, covers that line.
 
 Inspect locations before editing:
@@ -194,6 +198,8 @@ himo link user.status src/domain/user.ts:1
 # candidates: identifier:1, enum_body:1-4, enum_declaration:1-4, export_statement:1-4, program:1-4
 himo link user.status src/domain/user.ts:1 --kind enum_declaration
 ```
+
+`himo relink` accepts the same `--kind` / `--lines` flags. Omit them to inherit the existing record's `node_kind` or `lines:N` when that choice is unambiguous. If the inherited kind is missing at `<file>:<line>` or is not unique, the error lists the candidate kinds at that line, as `himo link` does.
 
 ## Grammars
 

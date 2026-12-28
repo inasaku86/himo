@@ -7,6 +7,7 @@ pub mod hash;
 pub mod link;
 pub mod links;
 pub mod parse;
+pub mod relink;
 pub mod resolve;
 pub mod show;
 pub mod unlink;
@@ -49,7 +50,7 @@ enum Commands {
         /// Scan every file mentioned in `links`.
         #[arg(long)]
         all: bool,
-        /// Show before/after snippets for changed anchors.
+        /// Show before/after snippets for changed anchors. For files not in `HEAD`, also list unclaimed candidate nodes.
         #[arg(short = 'v', long = "diff")]
         diff: bool,
     },
@@ -58,10 +59,22 @@ enum Commands {
         /// Tag name, `<file>:<line>`, or `<file>`. Omit to print every tag.
         target: Option<String>,
     },
-    /// Refresh hashes for changed anchors by mapping `HEAD` nodes through `git diff`. Ambiguous duplicates are left for a manual re-link.
+    /// Refresh hashes for changed anchors. Nodes already matched as unchanged are skipped; a single unclaimed candidate is applied automatically. Remaining candidates are listed for `himo relink`.
     Update {
         /// Tags to refresh. Omit to update every changed link.
         tags: Vec<String>,
+    },
+    /// Replace an existing `(tag, file)` record with the anchor at `<file>:<line>`. Inherits `node_kind` when the existing record is unambiguous.
+    Relink {
+        tag: String,
+        /// Target as `<file>:<line>` (1-based line).
+        target: String,
+        /// Select this Tree-sitter `node.type` instead of inheriting the old kind.
+        #[arg(long)]
+        kind: Option<String>,
+        /// Use the `lines:N` fallback instead of an AST node.
+        #[arg(long)]
+        lines: Option<usize>,
     },
     /// Remove links for a tag, optionally limited to a file or `<file>:<line>`.
     Unlink {
@@ -96,6 +109,15 @@ pub fn run() -> Result<u8> {
         }
         Commands::Update { tags } => {
             update::run(&tags)?;
+            Ok(0)
+        }
+        Commands::Relink {
+            tag,
+            target,
+            kind,
+            lines,
+        } => {
+            relink::run(&tag, &target, kind.as_deref(), lines)?;
             Ok(0)
         }
         Commands::Unlink { tag, target } => {

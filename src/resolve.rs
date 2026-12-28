@@ -1,8 +1,8 @@
 use crate::anchor::{format_location, locate_record, AnchorStatus};
 use crate::fallback;
 use crate::git::{diff_file, map_span, parse_hunks, read_worktree, show_head};
-use crate::links::LinkRecord;
-use crate::parse::{self, find_kind_hash};
+use crate::links::{self, LinkRecord};
+use crate::parse::{self, find_kind_hash, format_range, hit_preview};
 use anyhow::Result;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -197,9 +197,6 @@ pub fn print_tags<'a>(
 fn print_changed_snippet(repo: &Path, record: &LinkRecord, status: &AnchorStatus) {
     let before = head_anchor_text(repo, record).ok().flatten();
     let after = worktree_anchor_text(repo, record, status).ok().flatten();
-    if before.is_none() && after.is_none() {
-        return;
-    }
     if let Some(text) = before {
         println!("    before:");
         print_indented_snippet(&text);
@@ -207,6 +204,64 @@ fn print_changed_snippet(repo: &Path, record: &LinkRecord, status: &AnchorStatus
     if let Some(text) = after {
         println!("    after:");
         print_indented_snippet(&text);
+    }
+    if show_head(repo, &record.file).ok().flatten().is_none() {
+        print_unclaimed_candidates(repo, record);
+    }
+}
+
+const CANDIDATE_CAP: usize = 5;
+
+fn print_unclaimed_candidates(repo: &Path, record: &LinkRecord) {
+    if record.is_lines_fallback().is_some() {
+        return;
+    }
+    let Ok(Some(source)) = read_worktree(repo, &record.file) else {
+        return;
+    };
+    let Ok(Some(parsed)) = parse::parse_file(&record.file, &source) else {
+        return;
+    };
+    let Ok(records) = links::load_links(&crate::links_path(repo)) else {
+        return;
+    };
+    let mut claimed = Vec::new();
+    for other in records.iter().filter(|other| other.file == record.file) {
+        if matches!(
+            locate_record(other, &source, Some(&parsed)),
+            Ok(AnchorStatus::Unmodified { .. })
+        ) {
+            claimed.push(other);
+        }
+    }
+    let Ok(hits) = parse::all_named_hits(&parsed) else {
+        return;
+    };
+    let mut candidates: Vec<_> = hits
+        .into_iter()
+        .filter(|hit| hit.kind == record.node_kind)
+        .filter(|hit| {
+            !claimed
+                .iter()
+                .any(|other| other.node_kind == hit.kind && other.hash == hit.hash)
+        })
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+    candidates.sort_by_key(|hit| (hit.start_line, hit.end_line, hit.start_byte));
+    println!("    candidates:");
+    let shown = candidates.len().min(CANDIDATE_CAP);
+    for hit in candidates.iter().take(shown) {
+        println!(
+            "      {}:{}  {}",
+            record.file,
+            format_range(hit.start_line, hit.end_line),
+            hit_preview(&parsed, hit)
+        );
+    }
+    if candidates.len() > CANDIDATE_CAP {
+        println!("      ... ({} more)", candidates.len() - CANDIDATE_CAP);
     }
 }
 

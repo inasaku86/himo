@@ -304,6 +304,27 @@ pub fn format_range(start: usize, end: usize) -> String {
     }
 }
 
+/// Compact single-line preview of node or snippet text.
+pub fn compact_preview(text: &str) -> String {
+    const CAP: usize = 72;
+    let line = text.lines().next().unwrap_or("").trim();
+    if line.chars().count() > CAP {
+        let truncated: String = line.chars().take(CAP.saturating_sub(1)).collect();
+        format!("{truncated}…")
+    } else {
+        line.to_string()
+    }
+}
+
+pub fn hit_preview(parsed: &ParsedFile, hit: &NodeHit) -> String {
+    compact_preview(
+        parsed
+            .source
+            .get(hit.start_byte..hit.end_byte)
+            .unwrap_or(""),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
