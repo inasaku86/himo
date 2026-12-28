@@ -657,7 +657,7 @@ fn show_tag_prints_unchanged_ranges_and_changed_anchor() {
         drifted,
         "\
 [user.status]
-  docs/billing.md         changed
+  docs/billing.md:4-7     changed
   src/domain/user.ts:1-4  unchanged
 "
     );
@@ -1110,4 +1110,321 @@ fn link_rejects_invalid_tags_without_writing_links() {
         &["link", "#hidden", "docs/billing.md:5", "--kind", "list"],
     );
     assert!(String::from_utf8_lossy(&hashed.stderr).contains('#'));
+}
+
+const TABLE: &str = "\
+# Spec
+
+| Name | Value |
+| --- | --- |
+| foo | bar |
+";
+
+const TABLE_PADDED: &str = "\
+# Spec
+
+| Name     | Value  |
+| -------- | ------ |
+| foo      | bar    |
+";
+
+const TABLE_CELL_EDIT: &str = "\
+# Spec
+
+| Name | Value |
+| --- | --- |
+| foo | baz |
+";
+
+const TABLE_ALIGN: &str = "\
+# Spec
+
+| Name | Value |
+| --- | :--- |
+| foo | bar |
+";
+
+const TABLE_EXTRA_ROW: &str = "\
+# Spec
+
+| Name | Value |
+| --- | --- |
+| foo | bar |
+| baz | qux |
+";
+
+const TABLE_EXTRA_COL: &str = "\
+# Spec
+
+| Name | Value | Extra |
+| --- | --- | --- |
+| foo | bar | qux |
+";
+
+const LONG_LIST: &str = "\
+# Long
+
+- 01
+- 02
+- 03
+- 04
+- 05
+- 06
+- 07
+- 08
+- 09
+- 10
+- 11
+- 12
+- 13
+";
+
+const LONG_LIST_EDIT: &str = "\
+# Long
+
+- 01
+- 02
+- 03
+- 04
+- 05
+- 06
+- 07
+- 08
+- 09
+- 10
+- 11
+- 12
+- 13-changed
+";
+
+#[test]
+fn check_prints_mapped_line_numbers_for_changed_anchors() {
+    let repo = init_repo();
+    write(repo.path(), "docs/billing.md", BILLING);
+    write(repo.path(), "src/domain/user.ts", USER_TS);
+    commit_all(repo.path(), "init");
+    link_kind(repo.path(), "user.status", "docs/billing.md:5", "list");
+    link_kind(
+        repo.path(),
+        "user.status",
+        "src/domain/user.ts:1",
+        "enum_declaration",
+    );
+    commit_all(repo.path(), "link");
+
+    write(repo.path(), "docs/billing.md", BILLING_PENDING);
+    let out = run_check_drift(repo.path(), &["check"]);
+    assert_eq!(
+        out,
+        "\
+[user.status]
+  docs/billing.md:4-7     changed
+  src/domain/user.ts:1-4  unchanged
+"
+    );
+    assert!(
+        !out.contains("before:") && !out.contains("after:"),
+        "default check must stay a flat one-line-per-anchor list:\n{out}"
+    );
+}
+
+#[test]
+fn check_falls_back_when_changed_file_is_untracked_or_deleted() {
+    let repo = init_repo();
+    write(repo.path(), "README.md", "seed\n");
+    commit_all(repo.path(), "init");
+    write(
+        repo.path(),
+        "docs/draft.md",
+        "# Draft\n\n- active\n- inactive\n",
+    );
+    link_kind(repo.path(), "draft.status", "docs/draft.md:3", "list");
+    write(
+        repo.path(),
+        "docs/draft.md",
+        "# Draft\n\n- active\n- inactive\n- pending\n",
+    );
+    let untracked = run_check_drift(repo.path(), &["check"]);
+    assert!(untracked.contains("docs/draft.md  changed"), "{untracked}");
+    assert!(
+        !untracked.contains("docs/draft.md:"),
+        "untracked files cannot be mapped through HEAD:\n{untracked}"
+    );
+
+    let repo = seed_show_repo();
+    fs::remove_file(repo.path().join("docs/billing.md")).unwrap();
+    let deleted = run_check_drift(repo.path(), &["check"]);
+    assert!(deleted.contains("docs/billing.md  changed"), "{deleted}");
+    assert!(
+        !deleted.contains("docs/billing.md:"),
+        "deleted files cannot be mapped:\n{deleted}"
+    );
+}
+
+#[test]
+fn check_verbose_and_diff_print_before_after_snippets() {
+    let repo = init_repo();
+    write(repo.path(), "docs/billing.md", BILLING);
+    write(repo.path(), "src/domain/user.ts", USER_TS);
+    commit_all(repo.path(), "init");
+    link_kind(repo.path(), "user.status", "docs/billing.md:5", "list");
+    link_kind(
+        repo.path(),
+        "user.status",
+        "src/domain/user.ts:1",
+        "enum_declaration",
+    );
+    commit_all(repo.path(), "link");
+    write(repo.path(), "docs/billing.md", BILLING_PENDING);
+
+    let verbose = run_check_drift(repo.path(), &["check", "-v"]);
+    let diff = run_check_drift(repo.path(), &["check", "--diff"]);
+    assert_eq!(verbose, diff);
+    assert!(verbose.contains("docs/billing.md:4-7"), "{verbose}");
+    assert!(verbose.contains("    before:"), "{verbose}");
+    assert!(verbose.contains("    after:"), "{verbose}");
+    assert!(verbose.contains("- active"), "{verbose}");
+    assert!(verbose.contains("- inactive"), "{verbose}");
+    assert!(verbose.contains("- pending"), "{verbose}");
+    assert!(
+        verbose.contains("src/domain/user.ts:1-4  unchanged"),
+        "{verbose}"
+    );
+    assert!(
+        !verbose
+            .lines()
+            .any(|line| line.contains("unchanged") && line.contains("before:")),
+        "{verbose}"
+    );
+}
+
+#[test]
+fn check_verbose_truncates_long_changed_nodes() {
+    let repo = init_repo();
+    write(repo.path(), "docs/long.md", LONG_LIST);
+    commit_all(repo.path(), "init");
+    link_kind(repo.path(), "long.list", "docs/long.md:3", "list");
+    commit_all(repo.path(), "link");
+    write(repo.path(), "docs/long.md", LONG_LIST_EDIT);
+
+    let out = run_check_drift(repo.path(), &["check", "--diff"]);
+    assert!(out.contains("    before:"), "{out}");
+    assert!(out.contains("    after:"), "{out}");
+    assert!(out.contains("truncated"), "{out}");
+    assert!(out.contains("more lines"), "{out}");
+}
+
+#[test]
+fn update_untracked_file_with_unique_kind_rewrites_hash() {
+    let repo = init_repo();
+    write(repo.path(), "README.md", "seed\n");
+    commit_all(repo.path(), "init");
+    write(
+        repo.path(),
+        "docs/draft.md",
+        "# Draft\n\n- active\n- inactive\n",
+    );
+    link_kind(repo.path(), "draft.status", "docs/draft.md:3", "list");
+    let before = read_links(repo.path());
+    write(
+        repo.path(),
+        "docs/draft.md",
+        "# Draft\n\n- active\n- inactive\n- pending\n",
+    );
+
+    let update_out = run_ok(repo.path(), &["update"]);
+    assert!(update_out.contains("updated"), "{update_out}");
+    let after = read_links(repo.path());
+    assert_ne!(before, after);
+    run_check_clean(repo.path(), &["check"]);
+}
+
+#[test]
+fn update_untracked_file_with_multiple_kinds_requires_manual_relink() {
+    let repo = init_repo();
+    write(repo.path(), "README.md", "seed\n");
+    commit_all(repo.path(), "init");
+    write(
+        repo.path(),
+        "docs/draft.md",
+        "# Draft\n\n- active\n- inactive\n\n## Other\n\n- retry once\n- retry twice\n",
+    );
+    link_kind(repo.path(), "draft.status", "docs/draft.md:3", "list");
+    let before = read_links(repo.path());
+    write(
+        repo.path(),
+        "docs/draft.md",
+        "# Draft\n\n- active\n- inactive\n- pending\n\n## Other\n\n- retry once\n- retry twice\n",
+    );
+
+    let output = run(repo.path(), &["update"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("not in HEAD"), "{stderr}");
+    assert!(
+        stderr.contains("not unique") || stderr.contains("matches"),
+        "{stderr}"
+    );
+    assert_eq!(read_links(repo.path()), before);
+}
+
+#[test]
+fn update_untracked_lines_fallback_requires_manual_relink() {
+    let repo = init_repo();
+    write(repo.path(), "README.md", "seed\n");
+    commit_all(repo.path(), "init");
+    write(repo.path(), "notes/draft.txt", "alpha\nbravo\ncharlie\n");
+    run_ok(
+        repo.path(),
+        &["link", "notes.block", "notes/draft.txt:2", "--lines", "2"],
+    );
+    let before = read_links(repo.path());
+    write(repo.path(), "notes/draft.txt", "alpha\nbravo\nCHARLIE\n");
+
+    let output = run(repo.path(), &["update"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("not in HEAD"), "{stderr}");
+    assert_eq!(read_links(repo.path()), before);
+}
+
+#[test]
+fn markdown_table_padding_does_not_change_hash() {
+    let repo = init_repo();
+    write(repo.path(), "docs/table.md", TABLE);
+    commit_all(repo.path(), "init");
+    link_kind(repo.path(), "spec.table", "docs/table.md:3", "pipe_table");
+    commit_all(repo.path(), "link");
+    let before = read_links(repo.path());
+
+    write(repo.path(), "docs/table.md", TABLE_PADDED);
+    run_check_clean(repo.path(), &["check"]);
+    run_ok(repo.path(), &["update"]);
+    assert_eq!(read_links(repo.path()), before);
+}
+
+#[test]
+fn markdown_table_cell_row_column_and_alignment_edits_change_hash() {
+    let repo = init_repo();
+    write(repo.path(), "docs/table.md", TABLE);
+    commit_all(repo.path(), "init");
+    link_kind(repo.path(), "spec.table", "docs/table.md:3", "pipe_table");
+    commit_all(repo.path(), "link");
+
+    write(repo.path(), "docs/table.md", TABLE_CELL_EDIT);
+    let cell = run_check_drift(repo.path(), &["check"]);
+    assert!(cell.contains("docs/table.md:"), "{cell}");
+    assert!(cell.contains("  changed"), "{cell}");
+
+    write(repo.path(), "docs/table.md", TABLE_ALIGN);
+    let align = run_check_drift(repo.path(), &["check"]);
+    assert!(align.contains("  changed"), "{align}");
+
+    write(repo.path(), "docs/table.md", TABLE_EXTRA_ROW);
+    let row = run_check_drift(repo.path(), &["check"]);
+    assert!(row.contains("  changed"), "{row}");
+
+    write(repo.path(), "docs/table.md", TABLE_EXTRA_COL);
+    let col = run_check_drift(repo.path(), &["check"]);
+    assert!(col.contains("  changed"), "{col}");
 }

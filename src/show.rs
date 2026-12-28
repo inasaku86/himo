@@ -60,7 +60,7 @@ fn print_selected_tags(
         .map(|record| record.file.clone())
         .collect();
     let resolved = resolve_files(repo, records, &files, true)?;
-    print_tags(resolved, tags);
+    print_tags(resolved, tags, None, false);
     Ok(())
 }
 

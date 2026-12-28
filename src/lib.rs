@@ -49,6 +49,9 @@ enum Commands {
         /// Scan every file mentioned in `links`.
         #[arg(long)]
         all: bool,
+        /// Show before/after snippets for changed anchors.
+        #[arg(short = 'v', long = "diff")]
+        diff: bool,
     },
     /// Inspect linked locations by tag, `<file>:<line>`, or `<file>`.
     Show {
@@ -80,8 +83,8 @@ pub fn run() -> Result<u8> {
             link::run(&tag, &target, kind.as_deref(), lines)?;
             Ok(0)
         }
-        Commands::Check { base, all } => {
-            if check::run(base.as_deref(), all)? {
+        Commands::Check { base, all, diff } => {
+            if check::run(base.as_deref(), all, diff)? {
                 Ok(1)
             } else {
                 Ok(0)

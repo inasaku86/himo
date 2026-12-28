@@ -1,11 +1,14 @@
 use crate::anchor::{format_location, locate_record, AnchorStatus};
-use crate::git::read_worktree;
+use crate::fallback;
+use crate::git::{diff_file, map_span, parse_hunks, read_worktree, show_head};
 use crate::links::LinkRecord;
-use crate::parse;
+use crate::parse::{self, find_kind_hash};
 use anyhow::Result;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+
+const SNIPPET_LINE_CAP: usize = 12;
 
 pub struct Resolved<'a> {
     pub record: &'a LinkRecord,
@@ -25,7 +28,7 @@ pub fn resolve_files<'a>(
                 .into_iter()
                 .map(|record| Resolved {
                     record,
-                    status: AnchorStatus::Changed,
+                    status: AnchorStatus::changed(),
                 })
                 .collect());
         };
@@ -35,14 +38,32 @@ pub fn resolve_files<'a>(
         } else {
             None
         };
-        recs.into_iter()
-            .map(|record| {
-                Ok(Resolved {
-                    record,
-                    status: locate_record(record, &source, parsed.as_ref())?,
-                })
+        let mut statuses = Vec::new();
+        let mut any_changed = false;
+        for record in &recs {
+            let status = locate_record(record, &source, parsed.as_ref())?;
+            any_changed |= status.is_changed();
+            statuses.push(status);
+        }
+        let mapped = if any_changed {
+            map_changed_file(repo, file, &recs, &statuses)?
+        } else {
+            vec![None; recs.len()]
+        };
+        Ok(recs
+            .into_iter()
+            .zip(statuses)
+            .zip(mapped)
+            .map(|((record, mut status), span)| {
+                if let (true, Some((start_line, end_line))) = (status.is_changed(), span) {
+                    status = AnchorStatus::Changed {
+                        start_line: Some(start_line),
+                        end_line: Some(end_line),
+                    };
+                }
+                Resolved { record, status }
             })
-            .collect()
+            .collect())
     };
 
     let nested: Vec<Result<Vec<Resolved<'a>>>> = if parallel {
@@ -57,6 +78,67 @@ pub fn resolve_files<'a>(
     Ok(all)
 }
 
+fn map_changed_file(
+    repo: &Path,
+    file: &str,
+    records: &[&LinkRecord],
+    statuses: &[AnchorStatus],
+) -> Result<Vec<Option<(usize, usize)>>> {
+    let Some(head_src) = show_head(repo, file)? else {
+        return Ok(vec![None; records.len()]);
+    };
+    let hunks = match diff_file(repo, file) {
+        Ok(diff) => parse_hunks(&diff),
+        Err(_) => return Ok(vec![None; records.len()]),
+    };
+    let needs_ast = records
+        .iter()
+        .zip(statuses)
+        .any(|(record, status)| status.is_changed() && record.is_lines_fallback().is_none());
+    let parsed_head = if needs_ast {
+        parse::parse_file(file, &head_src)?
+    } else {
+        None
+    };
+    let mut mapped = Vec::with_capacity(records.len());
+    for (record, status) in records.iter().zip(statuses) {
+        if !status.is_changed() {
+            mapped.push(None);
+            continue;
+        }
+        mapped.push(map_changed_span(
+            record,
+            &head_src,
+            parsed_head.as_ref(),
+            &hunks,
+        )?);
+    }
+    Ok(mapped)
+}
+
+fn map_changed_span(
+    record: &LinkRecord,
+    head_src: &str,
+    parsed_head: Option<&parse::ParsedFile>,
+    hunks: &[crate::git::Hunk],
+) -> Result<Option<(usize, usize)>> {
+    if let Some(n) = record.is_lines_fallback() {
+        let hits = fallback::find_windows(head_src, n, &record.hash);
+        let Some(&(start, end)) = hits.first() else {
+            return Ok(None);
+        };
+        return Ok(map_span(start, end, hunks));
+    }
+    let Some(parsed_head) = parsed_head else {
+        return Ok(None);
+    };
+    let hits = find_kind_hash(parsed_head, &record.node_kind, &record.hash)?;
+    let Some(old) = hits.first() else {
+        return Ok(None);
+    };
+    Ok(map_span(old.start_line, old.end_line, hunks))
+}
+
 pub fn group_by_tag<'a>(resolved: Vec<Resolved<'a>>) -> BTreeMap<&'a str, Vec<Resolved<'a>>> {
     let mut by_tag: BTreeMap<&str, Vec<Resolved<'a>>> = BTreeMap::new();
     for item in resolved {
@@ -68,7 +150,12 @@ pub fn group_by_tag<'a>(resolved: Vec<Resolved<'a>>) -> BTreeMap<&'a str, Vec<Re
     by_tag
 }
 
-pub fn print_tag_block(tag: &str, mut items: Vec<Resolved<'_>>) {
+pub fn print_tag_block(
+    tag: &str,
+    mut items: Vec<Resolved<'_>>,
+    repo: Option<&Path>,
+    verbose: bool,
+) {
     items.sort_by(|a, b| {
         a.record
             .file
@@ -83,19 +170,148 @@ pub fn print_tag_block(tag: &str, mut items: Vec<Resolved<'_>>) {
         .unwrap_or(0);
     for item in items {
         let loc = format_location(&item.record.file, &item.status);
-        let label = match item.status {
-            AnchorStatus::Changed => "changed",
-            AnchorStatus::Unmodified { .. } => "unchanged",
+        let label = if item.status.is_changed() {
+            "changed"
+        } else {
+            "unchanged"
         };
         println!("  {loc:<width$}  {label}");
+        if verbose && item.status.is_changed() {
+            if let Some(repo) = repo {
+                print_changed_snippet(repo, item.record, &item.status);
+            }
+        }
     }
 }
 
-pub fn print_tags<'a>(resolved: Vec<Resolved<'a>>, tags: Option<&BTreeSet<&str>>) {
+pub fn print_tags<'a>(
+    resolved: Vec<Resolved<'a>>,
+    tags: Option<&BTreeSet<&str>>,
+    repo: Option<&Path>,
+    verbose: bool,
+) {
     for (tag, items) in group_by_tag(resolved) {
         if tags.is_some_and(|keep| !keep.contains(tag)) {
             continue;
         }
-        print_tag_block(tag, items);
+        print_tag_block(tag, items, repo, verbose);
+    }
+}
+
+fn print_changed_snippet(repo: &Path, record: &LinkRecord, status: &AnchorStatus) {
+    let before = head_anchor_text(repo, record).ok().flatten();
+    let after = worktree_anchor_text(repo, record, status).ok().flatten();
+    if before.is_none() && after.is_none() {
+        return;
+    }
+    if let Some(text) = before {
+        println!("    before:");
+        print_indented_snippet(&text);
+    }
+    if let Some(text) = after {
+        println!("    after:");
+        print_indented_snippet(&text);
+    }
+}
+
+fn print_indented_snippet(text: &str) {
+    let trimmed = text.trim_end_matches(['\n', '\r']);
+    let lines: Vec<&str> = trimmed.lines().collect();
+    let shown = lines.len().min(SNIPPET_LINE_CAP);
+    for line in lines.iter().take(shown) {
+        println!("      {line}");
+    }
+    if lines.len() > SNIPPET_LINE_CAP {
+        println!(
+            "      ... (truncated, {} more lines)",
+            lines.len() - SNIPPET_LINE_CAP
+        );
+    }
+}
+
+fn head_anchor_text(repo: &Path, record: &LinkRecord) -> Result<Option<String>> {
+    let Some(head_src) = show_head(repo, &record.file)? else {
+        return Ok(None);
+    };
+    if let Some(n) = record.is_lines_fallback() {
+        let hits = fallback::find_windows(&head_src, n, &record.hash);
+        let Some(&(start, end)) = hits.first() else {
+            return Ok(None);
+        };
+        return Ok(Some(slice_lines(&head_src, start, end)));
+    }
+    let Some(parsed) = parse::parse_file(&record.file, &head_src)? else {
+        return Ok(None);
+    };
+    let hits = find_kind_hash(&parsed, &record.node_kind, &record.hash)?;
+    let Some(old) = hits.first() else {
+        return Ok(None);
+    };
+    Ok(Some(slice_bytes(&head_src, old.start_byte, old.end_byte)))
+}
+
+fn worktree_anchor_text(
+    repo: &Path,
+    record: &LinkRecord,
+    status: &AnchorStatus,
+) -> Result<Option<String>> {
+    let Some(source) = read_worktree(repo, &record.file)? else {
+        return Ok(None);
+    };
+    let AnchorStatus::Changed {
+        start_line: Some(start),
+        end_line: Some(end),
+    } = status
+    else {
+        return Ok(None);
+    };
+    if record.is_lines_fallback().is_some() {
+        return Ok(Some(slice_lines(&source, *start, *end)));
+    }
+    let Some(parsed) = parse::parse_file(&record.file, &source)? else {
+        return Ok(Some(slice_lines(&source, *start, *end)));
+    };
+    let hits = parse::all_named_hits(&parsed)?;
+    let mut same_kind: Vec<_> = hits
+        .into_iter()
+        .filter(|hit| hit.kind == record.node_kind)
+        .filter(|hit| overlap_lines(hit.start_line, hit.end_line, *start, *end) > 0)
+        .collect();
+    same_kind.sort_by_key(|hit| {
+        let overlap = overlap_lines(hit.start_line, hit.end_line, *start, *end);
+        let span = hit.end_line.saturating_sub(hit.start_line);
+        let mapped = end.saturating_sub(*start);
+        (
+            std::cmp::Reverse(overlap),
+            span.abs_diff(mapped),
+            hit.end_byte - hit.start_byte,
+        )
+    });
+    if let Some(hit) = same_kind.first() {
+        return Ok(Some(slice_bytes(&source, hit.start_byte, hit.end_byte)));
+    }
+    Ok(Some(slice_lines(&source, *start, *end)))
+}
+
+fn slice_lines(source: &str, start: usize, end: usize) -> String {
+    let lines: Vec<&str> = source.lines().collect();
+    if start == 0 || start > lines.len() {
+        return String::new();
+    }
+    let end = end.min(lines.len()).max(start);
+    lines[start - 1..end].join("\n")
+}
+
+fn slice_bytes(source: &str, start: usize, end: usize) -> String {
+    source.get(start..end).unwrap_or("").to_string()
+}
+
+fn overlap_lines(a0: usize, a1: usize, b0: usize, b1: usize) -> usize {
+    let start = a0.max(b0);
+    let end = a1.min(b1);
+    if end < start {
+        0
+    } else {
+        end - start + 1
     }
 }
