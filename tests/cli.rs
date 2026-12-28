@@ -1428,3 +1428,94 @@ fn markdown_table_cell_row_column_and_alignment_edits_change_hash() {
     let col = run_check_drift(repo.path(), &["check"]);
     assert!(col.contains("  changed"), "{col}");
 }
+
+const UNBORN_DRAFT: &str = "\
+# Draft
+
+- active
+- inactive
+";
+
+const UNBORN_DRAFT_PENDING: &str = "\
+# Draft
+
+- active
+- inactive
+- pending
+";
+
+fn assert_unborn_head(repo: &Path) {
+    let output = Command::new("git")
+        .args(["rev-parse", "--verify", "HEAD"])
+        .current_dir(repo)
+        .output()
+        .expect("git rev-parse");
+    assert!(
+        !output.status.success(),
+        "expected unborn HEAD in a 0-commit repo"
+    );
+}
+
+fn exercise_unborn_linked_file(repo: &Path, file: &str) {
+    link_kind(repo, "draft.status", &format!("{file}:3"), "list");
+    run_check_clean(repo, &["check"]);
+
+    write(repo, file, UNBORN_DRAFT_PENDING);
+    let drifted = run_check_drift(repo, &["check"]);
+    assert!(
+        drifted.contains(&format!("{file}  changed")),
+        "unborn HEAD should fall back to an unmapped changed line:\n{drifted}"
+    );
+    let verbose = run_check_drift(repo, &["check", "-v"]);
+    assert!(
+        verbose.contains(&format!("{file}  changed")),
+        "check -v must work in a 0-commit repo:\n{verbose}"
+    );
+
+    let shown = run_ok(repo, &["show"]);
+    assert!(shown.contains("[draft.status]"), "{shown}");
+    assert!(shown.contains(file), "{shown}");
+
+    let before = read_links(repo);
+    let update_out = run_ok(repo, &["update"]);
+    assert!(update_out.contains("updated"), "{update_out}");
+    assert_ne!(read_links(repo), before);
+    run_check_clean(repo, &["check"]);
+}
+
+#[test]
+fn unborn_head_untracked_file_check_show_and_update() {
+    let repo = init_repo();
+    assert_unborn_head(repo.path());
+    write(repo.path(), "docs/draft.md", UNBORN_DRAFT);
+    exercise_unborn_linked_file(repo.path(), "docs/draft.md");
+}
+
+#[test]
+fn unborn_head_staged_file_check_show_and_update() {
+    let repo = init_repo();
+    assert_unborn_head(repo.path());
+    write(repo.path(), "docs/draft.md", UNBORN_DRAFT);
+    git(repo.path(), &["add", "docs/draft.md"]);
+    exercise_unborn_linked_file(repo.path(), "docs/draft.md");
+}
+
+#[test]
+fn unborn_head_explicit_missing_base_still_errors() {
+    let repo = init_repo();
+    write(repo.path(), "docs/draft.md", UNBORN_DRAFT);
+    link_kind(repo.path(), "draft.status", "docs/draft.md:3", "list");
+
+    let output = run(repo.path(), &["check", "--base", "HEAD"]);
+    assert!(
+        !output.status.success(),
+        "explicit --base HEAD must fail on an unborn branch\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("HEAD") || stderr.contains("git diff"),
+        "{stderr}"
+    );
+}

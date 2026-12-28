@@ -12,7 +12,7 @@ You group related locations under a tag in a single sorted `links` file. `himo s
 
 ## Install
 
-Prebuilt binaries for `v0.3.0` are published on [GitHub Releases](https://github.com/inasaku86/himo/releases). Install with:
+Prebuilt binaries for `v0.3.1` are published on [GitHub Releases](https://github.com/inasaku86/himo/releases). Install with:
 
 ```bash
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/inasaku86/himo/releases/latest/download/himo-installer.sh | sh
