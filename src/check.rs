@@ -15,7 +15,7 @@ pub fn run(base: Option<&str>, all: bool, verbose: bool) -> Result<bool> {
     }
 
     let linked_files: BTreeSet<&str> = records.iter().map(|r| r.file.as_str()).collect();
-    let scan_files: BTreeSet<String> = if all {
+    let mut scan_files: BTreeSet<String> = if all {
         linked_files
             .iter()
             .map(|file| (*file).to_string())
@@ -26,8 +26,20 @@ pub fn run(base: Option<&str>, all: bool, verbose: bool) -> Result<bool> {
             .filter(|file| linked_files.contains(file.as_str()))
             .collect()
     };
+    if !all {
+        // A committed rename or delete leaves the recorded path absent from
+        // `git diff HEAD`; still scan those linked files so check cannot exit 0.
+        for file in &linked_files {
+            if !repo.join(file).exists() {
+                scan_files.insert((*file).to_string());
+            }
+        }
+    }
 
     if scan_files.is_empty() {
+        if verbose {
+            print_clean_summary(&records);
+        }
         return Ok(false);
     }
 
@@ -38,6 +50,9 @@ pub fn run(base: Option<&str>, all: bool, verbose: bool) -> Result<bool> {
         .map(|item| item.record.tag.as_str())
         .collect();
     if tags_needing_attention.is_empty() {
+        if verbose {
+            print_clean_summary(&records);
+        }
         return Ok(false);
     }
 
@@ -54,4 +69,13 @@ pub fn run(base: Option<&str>, all: bool, verbose: bool) -> Result<bool> {
         verbose,
     );
     Ok(true)
+}
+
+fn print_clean_summary(records: &[links::LinkRecord]) {
+    let tags: BTreeSet<&str> = records.iter().map(|record| record.tag.as_str()).collect();
+    println!(
+        "checked {} anchor(s) across {} tag(s): all unchanged",
+        records.len(),
+        tags.len()
+    );
 }

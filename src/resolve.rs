@@ -1,6 +1,9 @@
 use crate::anchor::{format_location, locate_record, AnchorStatus};
 use crate::fallback;
-use crate::git::{diff_file, map_span, parse_hunks, read_worktree, show_head};
+use crate::git::{
+    diff_from, map_span, parse_hunks, read_worktree, recent_commits, rename_map, resolve_rename,
+    show_blob, show_head,
+};
 use crate::links::{self, LinkRecord};
 use crate::parse::{self, find_kind_hash, format_range, hit_preview};
 use anyhow::Result;
@@ -9,10 +12,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 const SNIPPET_LINE_CAP: usize = 12;
+const HISTORY_LIMIT: usize = 20;
 
 pub struct Resolved<'a> {
     pub record: &'a LinkRecord,
     pub status: AnchorStatus,
+    pub renamed_to: Option<String>,
+}
+
+struct Baseline {
+    source: String,
+    rev: Option<String>,
 }
 
 pub fn resolve_files<'a>(
@@ -21,14 +31,17 @@ pub fn resolve_files<'a>(
     files: &BTreeSet<String>,
     parallel: bool,
 ) -> Result<Vec<Resolved<'a>>> {
+    let renames = rename_map(repo, None).unwrap_or_default();
     let resolve_one = |file: &String| -> Result<Vec<Resolved<'a>>> {
         let recs: Vec<&LinkRecord> = records.iter().filter(|r| r.file == *file).collect();
         let Some(source) = read_worktree(repo, file)? else {
+            let renamed_to = resolve_rename(&renames, file).map(str::to_string);
             return Ok(recs
                 .into_iter()
                 .map(|record| Resolved {
                     record,
                     status: AnchorStatus::changed(),
+                    renamed_to: renamed_to.clone(),
                 })
                 .collect());
         };
@@ -61,7 +74,11 @@ pub fn resolve_files<'a>(
                         end_line: Some(end_line),
                     };
                 }
-                Resolved { record, status }
+                Resolved {
+                    record,
+                    status,
+                    renamed_to: None,
+                }
             })
             .collect())
     };
@@ -84,59 +101,95 @@ fn map_changed_file(
     records: &[&LinkRecord],
     statuses: &[AnchorStatus],
 ) -> Result<Vec<Option<(usize, usize)>>> {
-    let Some(head_src) = show_head(repo, file)? else {
-        return Ok(vec![None; records.len()]);
-    };
-    let hunks = match diff_file(repo, file) {
-        Ok(diff) => parse_hunks(&diff),
-        Err(_) => return Ok(vec![None; records.len()]),
-    };
-    let needs_ast = records
-        .iter()
-        .zip(statuses)
-        .any(|(record, status)| status.is_changed() && record.is_lines_fallback().is_none());
-    let parsed_head = if needs_ast {
-        parse::parse_file(file, &head_src)?
-    } else {
-        None
-    };
     let mut mapped = Vec::with_capacity(records.len());
     for (record, status) in records.iter().zip(statuses) {
         if !status.is_changed() {
             mapped.push(None);
             continue;
         }
-        mapped.push(map_changed_span(
-            record,
-            &head_src,
-            parsed_head.as_ref(),
-            &hunks,
-        )?);
+        mapped.push(map_changed_record(repo, file, record)?);
     }
     Ok(mapped)
 }
 
+fn map_changed_record(
+    repo: &Path,
+    file: &str,
+    record: &LinkRecord,
+) -> Result<Option<(usize, usize)>> {
+    let Some(baseline) = find_baseline(repo, record)? else {
+        return Ok(None);
+    };
+    let hunks = match diff_from(repo, baseline.rev.as_deref(), file) {
+        Ok(diff) => parse_hunks(&diff),
+        Err(_) => return Ok(None),
+    };
+    map_changed_span(record, &baseline.source, &hunks)
+}
+
 fn map_changed_span(
     record: &LinkRecord,
-    head_src: &str,
-    parsed_head: Option<&parse::ParsedFile>,
+    baseline_src: &str,
     hunks: &[crate::git::Hunk],
 ) -> Result<Option<(usize, usize)>> {
     if let Some(n) = record.is_lines_fallback() {
-        let hits = fallback::find_windows(head_src, n, &record.hash);
+        let hits = fallback::find_windows(baseline_src, n, &record.hash);
         let Some(&(start, end)) = hits.first() else {
             return Ok(None);
         };
         return Ok(map_span(start, end, hunks));
     }
-    let Some(parsed_head) = parsed_head else {
+    let Some(parsed) = parse::parse_file(&record.file, baseline_src)? else {
         return Ok(None);
     };
-    let hits = find_kind_hash(parsed_head, &record.node_kind, &record.hash)?;
+    let hits = find_kind_hash(&parsed, &record.node_kind, &record.hash)?;
     let Some(old) = hits.first() else {
         return Ok(None);
     };
     Ok(map_span(old.start_line, old.end_line, hunks))
+}
+
+fn find_baseline(repo: &Path, record: &LinkRecord) -> Result<Option<Baseline>> {
+    let mut session = parse::ParseSession::new()?;
+    let head_src = show_head(repo, &record.file)?;
+    if let Some(head_src) = head_src.as_ref() {
+        if source_has_hash(&mut session, &record.file, head_src, record)? {
+            return Ok(Some(Baseline {
+                source: head_src.clone(),
+                rev: None,
+            }));
+        }
+    }
+    for commit in recent_commits(repo, &record.file, HISTORY_LIMIT)? {
+        let Some(source) = show_blob(repo, &commit, &record.file)? else {
+            continue;
+        };
+        if head_src.as_ref() == Some(&source) {
+            continue;
+        }
+        if source_has_hash(&mut session, &record.file, &source, record)? {
+            return Ok(Some(Baseline {
+                source,
+                rev: Some(commit),
+            }));
+        }
+    }
+    Ok(None)
+}
+
+fn source_has_hash(
+    session: &mut parse::ParseSession,
+    file: &str,
+    source: &str,
+    record: &LinkRecord,
+) -> Result<bool> {
+    if let Some(n) = record.is_lines_fallback() {
+        return Ok(!fallback::find_windows(source, n, &record.hash).is_empty());
+    }
+    let Some(parsed) = session.parse_path(file, source)? else {
+        return Ok(false);
+    };
+    Ok(!find_kind_hash(&parsed, &record.node_kind, &record.hash)?.is_empty())
 }
 
 pub fn group_by_tag<'a>(resolved: Vec<Resolved<'a>>) -> BTreeMap<&'a str, Vec<Resolved<'a>>> {
@@ -171,7 +224,11 @@ pub fn print_tag_block(
     for item in items {
         let loc = format_location(&item.record.file, &item.status);
         let label = item.status.label();
-        println!("  {loc:<width$}  {label}");
+        if let Some(new_path) = &item.renamed_to {
+            println!("  {loc:<width$}  {label} (renamed to {new_path})");
+        } else {
+            println!("  {loc:<width$}  {label}");
+        }
         if verbose && item.status.is_changed() {
             if let Some(repo) = repo {
                 print_changed_snippet(repo, item.record, &item.status);
@@ -281,9 +338,10 @@ fn print_indented_snippet(text: &str) {
 }
 
 fn head_anchor_text(repo: &Path, record: &LinkRecord) -> Result<Option<String>> {
-    let Some(head_src) = show_head(repo, &record.file)? else {
+    let Some(baseline) = find_baseline(repo, record)? else {
         return Ok(None);
     };
+    let head_src = baseline.source;
     if let Some(n) = record.is_lines_fallback() {
         let hits = fallback::find_windows(&head_src, n, &record.hash);
         let Some(&(start, end)) = hits.first() else {

@@ -1,8 +1,8 @@
 use crate::anchor::{format_spans, locate_record, AnchorStatus};
 use crate::fallback;
 use crate::git::{
-    self, diff_file, map_span, parse_hunks, read_worktree, replacement_changed_line_count,
-    repo_root, show_head,
+    self, diff_file, diff_texts, map_span, parse_hunks, read_worktree, recent_commits, rename_map,
+    replacement_changed_line_count, repo_root, resolve_rename, show_blob, show_head,
 };
 use crate::links::{self, LinkRecord};
 use crate::parse::{
@@ -76,13 +76,7 @@ fn update_file(
 ) -> Result<usize> {
     let recs: Vec<&LinkRecord> = selected.iter().filter(|r| r.file == file).collect();
     let Some(worktree) = read_worktree(repo, file)? else {
-        for rec in recs {
-            manual.push(format!(
-                "{}: file deleted; re-link `{}` manually",
-                rec.file, rec.tag
-            ));
-        }
-        return Ok(0);
+        return update_renamed_or_deleted(repo, file, &recs, all_records, next, manual);
     };
 
     let mut session = ParseSession::new()?;
@@ -142,6 +136,152 @@ fn update_file(
         }
     }
     Ok(updated)
+}
+
+fn update_renamed_or_deleted(
+    repo: &Path,
+    file: &str,
+    recs: &[&LinkRecord],
+    all_records: &[LinkRecord],
+    next: &mut [LinkRecord],
+    manual: &mut Vec<String>,
+) -> Result<usize> {
+    let map = rename_map(repo, None).unwrap_or_default();
+    let Some(new_path) = resolve_rename(&map, file).map(str::to_string) else {
+        for rec in recs {
+            manual.push(format!(
+                "{}: file deleted; re-link `{}` manually",
+                rec.file, rec.tag
+            ));
+        }
+        return Ok(0);
+    };
+    let Some(worktree) = read_worktree(repo, &new_path)? else {
+        for rec in recs {
+            manual.push(format!(
+                "{}: file deleted; re-link `{}` manually",
+                rec.file, rec.tag
+            ));
+        }
+        return Ok(0);
+    };
+
+    let mut session = ParseSession::new()?;
+    let parsed_now = session.parse_path(&new_path, &worktree)?;
+    let claimed = claimed_unmodified(all_records, &new_path, &worktree, parsed_now.as_ref())?;
+    let mut updated = 0usize;
+
+    for rec in recs {
+        let mut relocated = (*rec).clone();
+        relocated.file = new_path.clone();
+        match locate_record(&relocated, &worktree, parsed_now.as_ref())? {
+            AnchorStatus::Unmodified { .. } => {
+                if replace_record(next, rec, relocated) {
+                    updated += 1;
+                }
+            }
+            AnchorStatus::Ambiguous { spans } => {
+                manual.push(ambiguous_manual_message(rec, &spans));
+            }
+            AnchorStatus::Changed { .. } => {
+                match remap_renamed_record(
+                    repo,
+                    rec,
+                    &relocated,
+                    &worktree,
+                    parsed_now.as_ref(),
+                    &claimed,
+                    &mut session,
+                ) {
+                    Ok(new_rec) => {
+                        if replace_record(next, rec, new_rec) {
+                            updated += 1;
+                        }
+                    }
+                    Err(msg) => manual.push(msg),
+                }
+            }
+        }
+    }
+    Ok(updated)
+}
+
+fn remap_renamed_record(
+    repo: &Path,
+    original: &LinkRecord,
+    relocated: &LinkRecord,
+    worktree: &str,
+    parsed_now: Option<&ParsedFile>,
+    claimed: &[LinkRecord],
+    session: &mut ParseSession,
+) -> Result<LinkRecord, String> {
+    let Some((baseline_src, _)) = rename_baseline(repo, original).map_err(|e| e.to_string())?
+    else {
+        return match resolve_unclaimed_candidate(relocated, None, parsed_now, claimed, true)? {
+            Some(new_rec) => Ok(new_rec),
+            None => Err(format!(
+                "{}: renamed to {} but `{}` ({}) could not be remapped; re-link `{}` manually",
+                original.file, relocated.file, original.node_kind, original.hash, original.tag
+            )),
+        };
+    };
+    let hunks = parse_hunks(&diff_texts(&baseline_src, worktree).map_err(|e| e.to_string())?);
+    let parsed_head = session
+        .parse_path(&relocated.file, &baseline_src)
+        .map_err(|e| e.to_string())?;
+    match refresh_record(
+        relocated,
+        &baseline_src,
+        worktree,
+        parsed_head.as_ref(),
+        parsed_now,
+        &hunks,
+    ) {
+        Ok(new_rec) => Ok(new_rec),
+        Err(msg) => match resolve_unclaimed_candidate(
+            relocated,
+            parsed_head.as_ref(),
+            parsed_now,
+            claimed,
+            false,
+        ) {
+            Ok(Some(new_rec)) => Ok(new_rec),
+            Ok(None) => Err(msg),
+            Err(candidate_msg) => Err(candidate_msg),
+        },
+    }
+}
+
+fn rename_baseline(repo: &Path, record: &LinkRecord) -> Result<Option<(String, Option<String>)>> {
+    let mut session = ParseSession::new()?;
+    let head_src = show_head(repo, &record.file)?;
+    if let Some(head_src) = head_src.as_ref() {
+        if source_has_hash(&mut session, record, head_src)? {
+            return Ok(Some((head_src.clone(), None)));
+        }
+    }
+    for commit in recent_commits(repo, &record.file, 20)? {
+        let Some(source) = show_blob(repo, &commit, &record.file)? else {
+            continue;
+        };
+        if head_src.as_ref() == Some(&source) {
+            continue;
+        }
+        if source_has_hash(&mut session, record, &source)? {
+            return Ok(Some((source, Some(commit))));
+        }
+    }
+    Ok(None)
+}
+
+fn source_has_hash(session: &mut ParseSession, record: &LinkRecord, source: &str) -> Result<bool> {
+    if let Some(n) = record.is_lines_fallback() {
+        return Ok(!fallback::find_windows(source, n, &record.hash).is_empty());
+    }
+    let Some(parsed) = session.parse_path(&record.file, source)? else {
+        return Ok(false);
+    };
+    Ok(!find_kind_hash(&parsed, &record.node_kind, &record.hash)?.is_empty())
 }
 
 fn replace_record(next: &mut [LinkRecord], old: &LinkRecord, new_rec: LinkRecord) -> bool {

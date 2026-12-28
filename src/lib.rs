@@ -30,7 +30,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Anchor a tag to an AST node (or `lines:N` window) at `<file>:<line>`.
+    /// Anchor a tag to an AST node (or `lines:N` window) at `<file>:<line>`. Non-TTY candidate lists are deduplicated and marked `[unique]` or `[N matches]`.
     Link {
         tag: String,
         /// Target as `<file>:<line>` (1-based line).
@@ -42,7 +42,7 @@ enum Commands {
         #[arg(long)]
         lines: Option<usize>,
     },
-    /// Print a checklist of related locations after local edits, including duplicated anchors.
+    /// Print a checklist of related locations after local edits, including duplicated anchors and Git renames.
     Check {
         /// Diff against this Git ref instead of `HEAD`.
         #[arg(long)]
@@ -50,7 +50,7 @@ enum Commands {
         /// Scan every file mentioned in `links`.
         #[arg(long)]
         all: bool,
-        /// Show before/after snippets for changed anchors. For files not in `HEAD`, also list unclaimed candidate nodes.
+        /// Show before/after snippets for changed anchors. For files not in `HEAD`, also list unclaimed candidate nodes. On a clean run, print a one-line summary.
         #[arg(short = 'v', long = "diff")]
         diff: bool,
     },
@@ -59,7 +59,7 @@ enum Commands {
         /// Tag name, `<file>:<line>`, or `<file>`. Omit to print every tag.
         target: Option<String>,
     },
-    /// Refresh hashes for changed anchors. Nodes already matched as unchanged are skipped; a single unclaimed candidate is applied automatically. Remaining candidates are listed for `himo relink`.
+    /// Refresh hashes for changed anchors. Nodes already matched as unchanged are skipped; a single unclaimed candidate is applied automatically. Git renames rewrite `file` when the recorded hash uniquely matches the new path. Remaining candidates are listed for `himo relink`.
     Update {
         /// Tags to refresh. Omit to update every changed link.
         tags: Vec<String>,
@@ -81,6 +81,9 @@ enum Commands {
         tag: String,
         /// `<file>` or `<file>:<line>`. Omit to remove every link with `<tag>`.
         target: Option<String>,
+        /// Restrict removal to this `node_kind` or `lines:N`. Required when `<file>:<line>` matches more than one record.
+        #[arg(long)]
+        kind: Option<String>,
     },
 }
 
@@ -120,8 +123,8 @@ pub fn run() -> Result<u8> {
             relink::run(&tag, &target, kind.as_deref(), lines)?;
             Ok(0)
         }
-        Commands::Unlink { tag, target } => {
-            unlink::run(&tag, target.as_deref())?;
+        Commands::Unlink { tag, target, kind } => {
+            unlink::run(&tag, target.as_deref(), kind.as_deref())?;
             Ok(0)
         }
     }

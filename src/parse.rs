@@ -286,7 +286,17 @@ pub fn enclosing_hits(parsed: &ParsedFile, line: usize) -> Result<Vec<NodeHit>> 
     hits.dedup_by(|a, b| {
         a.kind == b.kind && a.start_byte == b.start_byte && a.end_byte == b.end_byte
     });
+    // YAML and similar grammars often emit several nodes of the same kind on
+    // one line (flow_node / plain_scalar for a key and a value). Keep the
+    // innermost span so candidate lists stay readable.
+    let mut seen = std::collections::HashSet::new();
+    hits.retain(|h| seen.insert((h.kind.clone(), h.start_line, h.end_line)));
     Ok(hits)
+}
+
+/// Count how many nodes in `parsed` share this hit's `(kind, hash)`.
+pub fn kind_hash_matches(parsed: &ParsedFile, hit: &NodeHit) -> Result<usize> {
+    Ok(find_kind_hash(parsed, &hit.kind, &hit.hash)?.len())
 }
 
 pub fn find_kind_hash(parsed: &ParsedFile, kind: &str, hash: &str) -> Result<Vec<NodeHit>> {
