@@ -2,11 +2,19 @@
 name = "himo"
 version = "0.2.0"
 edition = "2021"
-description = "AST-anchored spec-link CLI: track related spec and code locations without polluting source files"
+description = "CLI to keep specs and code in sync without comments or inline tags."
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/inasaku86/himo"
 homepage = "https://github.com/inasaku86/himo"
+keywords = ["cli", "spec", "documentation", "tree-sitter", "drift"]
+categories = ["command-line-utilities", "development-tools"]
+exclude = [
+    ".github/",
+    "README.ja.md",
+    "skills/",
+    "dist-workspace.toml",
+]
 
 [[bin]]
 name = "himo"
