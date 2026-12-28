@@ -1,12 +1,13 @@
-use crate::anchor::{format_spans, locate_record, AnchorStatus};
+use crate::anchor::{format_spans, locate_record, locate_unique_hit, AnchorStatus};
 use crate::fallback;
 use crate::git::{
     self, diff_file, diff_texts, map_span, parse_hunks, read_worktree, recent_commits, rename_map,
     replacement_changed_line_count, repo_root, resolve_rename, show_blob, show_head,
 };
-use crate::links::{self, LinkRecord};
+use crate::links::{self, LinkRecord, Scope};
 use crate::parse::{
-    all_named_hits, find_kind_hash, format_range, hit_preview, NodeHit, ParseSession, ParsedFile,
+    all_named_hits, enclosing_ancestor_of_kind, find_kind_hash, find_kind_hash_inside,
+    format_range, hit_preview, NodeHit, ParseSession, ParsedFile,
 };
 use anyhow::Result;
 use std::collections::BTreeSet;
@@ -48,12 +49,12 @@ pub fn run(tags: &[String]) -> Result<()> {
     let mut updated = 0usize;
 
     for file in files {
-        updated += update_file(&repo, &file, &selected, &records, &mut next, &mut manual)?;
+        updated += sync_file(&repo, &file, &selected, &records, &mut next, &mut manual)?;
     }
 
     if updated > 0 {
         links::write_links(&path, &next)?;
-        println!("updated {updated} link(s)");
+        println!("synced {updated} link(s)");
     }
 
     if !manual.is_empty() {
@@ -66,7 +67,7 @@ pub fn run(tags: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn update_file(
+fn sync_file(
     repo: &Path,
     file: &str,
     selected: &[LinkRecord],
@@ -76,7 +77,7 @@ fn update_file(
 ) -> Result<usize> {
     let recs: Vec<&LinkRecord> = selected.iter().filter(|r| r.file == file).collect();
     let Some(worktree) = read_worktree(repo, file)? else {
-        return update_renamed_or_deleted(repo, file, &recs, all_records, next, manual);
+        return sync_renamed_or_deleted(repo, file, &recs, all_records, next, manual);
     };
 
     let mut session = ParseSession::new()?;
@@ -97,7 +98,7 @@ fn update_file(
     }
 
     let Some(head_src) = show_head(repo, file)? else {
-        return update_without_head(parsed_now.as_ref(), &changed, &claimed, next, manual);
+        return sync_without_head(parsed_now.as_ref(), &changed, &claimed, next, manual);
     };
 
     let hunks = parse_hunks(&diff_file(repo, file)?);
@@ -138,7 +139,7 @@ fn update_file(
     Ok(updated)
 }
 
-fn update_renamed_or_deleted(
+fn sync_renamed_or_deleted(
     repo: &Path,
     file: &str,
     recs: &[&LinkRecord],
@@ -212,7 +213,7 @@ fn remap_renamed_record(
     relocated: &LinkRecord,
     worktree: &str,
     parsed_now: Option<&ParsedFile>,
-    claimed: &[LinkRecord],
+    claimed: &[ClaimedAnchor],
     session: &mut ParseSession,
 ) -> Result<LinkRecord, String> {
     let Some((baseline_src, _)) = rename_baseline(repo, original).map_err(|e| e.to_string())?
@@ -281,7 +282,7 @@ fn source_has_hash(session: &mut ParseSession, record: &LinkRecord, source: &str
     let Some(parsed) = session.parse_path(&record.file, source)? else {
         return Ok(false);
     };
-    Ok(!find_kind_hash(&parsed, &record.node_kind, &record.hash)?.is_empty())
+    Ok(!locate_record(record, source, Some(&parsed))?.is_changed())
 }
 
 fn replace_record(next: &mut [LinkRecord], old: &LinkRecord, new_rec: LinkRecord) -> bool {
@@ -305,34 +306,48 @@ fn ambiguous_manual_message(rec: &LinkRecord, spans: &[(usize, usize)]) -> Strin
     )
 }
 
+#[derive(Clone)]
+struct ClaimedAnchor {
+    record: LinkRecord,
+    hit: Option<NodeHit>,
+}
+
 fn claimed_unmodified(
     records: &[LinkRecord],
     file: &str,
     worktree: &str,
     parsed_now: Option<&ParsedFile>,
-) -> Result<Vec<LinkRecord>> {
+) -> Result<Vec<ClaimedAnchor>> {
     let mut claimed = Vec::new();
     for rec in records.iter().filter(|r| r.file == file) {
         if matches!(
             locate_record(rec, worktree, parsed_now)?,
             AnchorStatus::Unmodified { .. }
         ) {
-            claimed.push(rec.clone());
+            let hit = parsed_now.and_then(|parsed| locate_unique_hit(rec, parsed).ok().flatten());
+            claimed.push(ClaimedAnchor {
+                record: rec.clone(),
+                hit,
+            });
         }
     }
     Ok(claimed)
 }
 
-fn hit_is_claimed(hit: &NodeHit, claimed: &[LinkRecord]) -> bool {
-    claimed
-        .iter()
-        .any(|rec| rec.node_kind == hit.kind && rec.hash == hit.hash)
+fn hit_is_claimed(hit: &NodeHit, claimed: &[ClaimedAnchor]) -> bool {
+    claimed.iter().any(|claimed| {
+        if let Some(claimed_hit) = &claimed.hit {
+            claimed_hit.start_byte == hit.start_byte && claimed_hit.end_byte == hit.end_byte
+        } else {
+            claimed.record.node_kind == hit.kind && claimed.record.hash == hit.hash
+        }
+    })
 }
 
 fn unclaimed_same_kind(
     parsed_now: &ParsedFile,
     kind: &str,
-    claimed: &[LinkRecord],
+    claimed: &[ClaimedAnchor],
 ) -> Result<Vec<NodeHit>, String> {
     let hits = all_named_hits(parsed_now).map_err(|e| e.to_string())?;
     Ok(hits
@@ -341,10 +356,88 @@ fn unclaimed_same_kind(
         .collect())
 }
 
-fn update_without_head(
+fn refreshed_record(
+    rec: &LinkRecord,
+    parsed_now: &ParsedFile,
+    new_hit: &NodeHit,
+) -> Result<LinkRecord, String> {
+    let scope = match &rec.scope {
+        None => {
+            let matches = find_kind_hash(parsed_now, &new_hit.kind, &new_hit.hash)
+                .map_err(|e| format!("{}: {e}", rec.file))?;
+            if matches.len() != 1 {
+                return Err(format!(
+                    "{}: updated ({}, {}) is not unique ({} matches); re-link `{}` manually",
+                    rec.file,
+                    new_hit.kind,
+                    new_hit.hash,
+                    matches.len(),
+                    rec.tag
+                ));
+            }
+            None
+        }
+        Some(old_scope) => Some(refresh_scope(rec, parsed_now, new_hit, old_scope)?),
+    };
+    Ok(LinkRecord {
+        tag: rec.tag.clone(),
+        file: rec.file.clone(),
+        node_kind: rec.node_kind.clone(),
+        hash: new_hit.hash.clone(),
+        scope,
+    })
+}
+
+fn refresh_scope(
+    rec: &LinkRecord,
+    parsed_now: &ParsedFile,
+    new_hit: &NodeHit,
+    old_scope: &Scope,
+) -> Result<Scope, String> {
+    let Some(ancestor) = enclosing_ancestor_of_kind(parsed_now, new_hit, &old_scope.kind)
+        .map_err(|e| format!("{}: {e}", rec.file))?
+    else {
+        return Err(format!(
+            "{}: updated `{}` is no longer inside a `{}` scope; re-link `{}` manually",
+            rec.file, rec.node_kind, old_scope.kind, rec.tag
+        ));
+    };
+    let scope_matches = find_kind_hash(parsed_now, &ancestor.kind, &ancestor.hash)
+        .map_err(|e| format!("{}: {e}", rec.file))?;
+    if scope_matches.len() != 1 {
+        return Err(format!(
+            "{}: updated scope ({}, {}) is not unique ({} matches); re-link `{}` manually",
+            rec.file,
+            ancestor.kind,
+            ancestor.hash,
+            scope_matches.len(),
+            rec.tag
+        ));
+    }
+    let inside = find_kind_hash_inside(parsed_now, &new_hit.kind, &new_hit.hash, &ancestor)
+        .map_err(|e| format!("{}: {e}", rec.file))?;
+    if inside.len() != 1 {
+        return Err(format!(
+            "{}: updated ({}, {}) is not unique inside scope {}:{} ({} matches); re-link `{}` manually",
+            rec.file,
+            new_hit.kind,
+            new_hit.hash,
+            ancestor.kind,
+            ancestor.hash,
+            inside.len(),
+            rec.tag
+        ));
+    }
+    Ok(Scope {
+        kind: ancestor.kind,
+        hash: ancestor.hash,
+    })
+}
+
+fn sync_without_head(
     parsed_now: Option<&ParsedFile>,
     changed: &[&LinkRecord],
-    claimed: &[LinkRecord],
+    claimed: &[ClaimedAnchor],
     next: &mut [LinkRecord],
     manual: &mut Vec<String>,
 ) -> Result<usize> {
@@ -365,7 +458,7 @@ fn update_without_head(
 fn refresh_without_head(
     rec: &LinkRecord,
     parsed_now: Option<&ParsedFile>,
-    claimed: &[LinkRecord],
+    claimed: &[ClaimedAnchor],
 ) -> Result<LinkRecord, String> {
     if rec.is_lines_fallback().is_some() {
         return Err(format!(
@@ -392,7 +485,7 @@ fn resolve_unclaimed_candidate(
     rec: &LinkRecord,
     parsed_head: Option<&ParsedFile>,
     parsed_now: Option<&ParsedFile>,
-    claimed: &[LinkRecord],
+    claimed: &[ClaimedAnchor],
     not_in_head: bool,
 ) -> Result<Option<LinkRecord>, String> {
     if rec.is_lines_fallback().is_some() {
@@ -401,39 +494,22 @@ fn resolve_unclaimed_candidate(
     let Some(parsed_now) = parsed_now else {
         return Ok(None);
     };
-    let unclaimed = unclaimed_same_kind(parsed_now, &rec.node_kind, claimed)
+    let mut unclaimed = unclaimed_same_kind(parsed_now, &rec.node_kind, claimed)
         .map_err(|e| format!("{}: {e}", rec.file))?;
-    match unclaimed.as_slice() {
-        [hit] => {
-            let matches = find_kind_hash(parsed_now, &hit.kind, &hit.hash)
-                .map_err(|e| format!("{}: {e}", rec.file))?;
-            if matches.len() != 1 {
-                return Err(format!(
-                    "{}: updated ({}, {}) is not unique ({} matches); re-link `{}` manually",
-                    rec.file,
-                    hit.kind,
-                    hit.hash,
-                    matches.len(),
-                    rec.tag
-                ));
-            }
-            Ok(Some(LinkRecord {
-                tag: rec.tag.clone(),
-                file: rec.file.clone(),
-                node_kind: rec.node_kind.clone(),
-                hash: hit.hash.clone(),
-            }))
+    if let Some(scope) = &rec.scope {
+        let scopes = find_kind_hash(parsed_now, &scope.kind, &scope.hash)
+            .map_err(|e| format!("{}: {e}", rec.file))?;
+        if let [scope_hit] = scopes.as_slice() {
+            unclaimed.retain(|hit| crate::parse::strictly_inside(scope_hit, hit));
         }
+    }
+    match unclaimed.as_slice() {
+        [hit] => Ok(Some(refreshed_record(rec, parsed_now, hit)?)),
         [] => Ok(None),
         many => {
             if io::stdin().is_terminal() && io::stdout().is_terminal() {
                 match pick_candidate_interactive(rec, parsed_head, parsed_now, many) {
-                    Ok(Some(hit)) => Ok(Some(LinkRecord {
-                        tag: rec.tag.clone(),
-                        file: rec.file.clone(),
-                        node_kind: rec.node_kind.clone(),
-                        hash: hit.hash,
-                    })),
+                    Ok(Some(hit)) => Ok(Some(refreshed_record(rec, parsed_now, &hit)?)),
                     Ok(None) => Err(candidate_manual_message(rec, parsed_now, many, not_in_head)),
                     Err(err) => Err(format!("{}: {err}", rec.file)),
                 }
@@ -523,24 +599,14 @@ fn pick_candidate_interactive(
     let Some(hit) = candidates.get(idx.saturating_sub(1)).cloned() else {
         anyhow::bail!("selection {idx} is out of range");
     };
-    let matches = find_kind_hash(parsed_now, &hit.kind, &hit.hash)?;
-    if matches.len() != 1 {
-        anyhow::bail!(
-            "({}, {}) is not unique in {} ({} matches)",
-            hit.kind,
-            hit.hash,
-            rec.file,
-            matches.len()
-        );
-    }
+    refreshed_record(rec, parsed_now, &hit).map_err(|msg| anyhow::anyhow!(msg))?;
     Ok(Some(hit))
 }
 
 fn old_head_preview(rec: &LinkRecord, parsed_head: Option<&ParsedFile>) -> Option<String> {
     let parsed_head = parsed_head?;
-    let hits = find_kind_hash(parsed_head, &rec.node_kind, &rec.hash).ok()?;
-    let old = hits.first()?;
-    Some(hit_preview(parsed_head, old))
+    let old = locate_unique_hit(rec, parsed_head).ok()??;
+    Some(hit_preview(parsed_head, &old))
 }
 
 fn refresh_record(
@@ -567,9 +633,9 @@ fn refresh_record(
         ));
     };
 
-    let old_hits = find_kind_hash(parsed_head, &rec.node_kind, &rec.hash)
-        .map_err(|e| format!("{}: {e}", rec.file))?;
-    let Some(old) = old_hits.first() else {
+    let Some(old) =
+        locate_unique_hit(rec, parsed_head).map_err(|e| format!("{}: {e}", rec.file))?
+    else {
         return Err(format!(
             "{}: old ({}, {}) not found in HEAD; re-link `{}` manually",
             rec.file, rec.node_kind, rec.hash, rec.tag
@@ -631,9 +697,16 @@ fn refresh_record(
     // HEAD node of the same kind, the original node was deleted and a sibling
     // slid into its place.
     if new_hit.hash != rec.hash
-        && head_hits
-            .iter()
-            .any(|h| h.kind == rec.node_kind && h.hash == new_hit.hash)
+        && head_hits.iter().any(|h| {
+            h.kind == rec.node_kind
+                && h.hash == new_hit.hash
+                && rec.scope.as_ref().is_none_or(|scope| {
+                    find_kind_hash(parsed_head, &scope.kind, &scope.hash)
+                        .ok()
+                        .and_then(|scopes| scopes.into_iter().next())
+                        .is_some_and(|scope_hit| crate::parse::strictly_inside(&scope_hit, h))
+                })
+        })
     {
         return Err(format!(
             "{}: `{}` ({}) was deleted; re-link `{}` manually",
@@ -641,25 +714,7 @@ fn refresh_record(
         ));
     }
 
-    let matches = find_kind_hash(parsed_now, &new_hit.kind, &new_hit.hash)
-        .map_err(|e| format!("{}: {e}", rec.file))?;
-    if matches.len() != 1 {
-        return Err(format!(
-            "{}: updated ({}, {}) is not unique ({} matches); re-link `{}` manually",
-            rec.file,
-            new_hit.kind,
-            new_hit.hash,
-            matches.len(),
-            rec.tag
-        ));
-    }
-
-    Ok(LinkRecord {
-        tag: rec.tag.clone(),
-        file: rec.file.clone(),
-        node_kind: rec.node_kind.clone(),
-        hash: new_hit.hash,
-    })
+    refreshed_record(rec, parsed_now, &new_hit)
 }
 
 fn refresh_lines(
@@ -706,6 +761,7 @@ fn refresh_lines(
         file: rec.file.clone(),
         node_kind: rec.node_kind.clone(),
         hash: new_hash,
+        scope: None,
     })
 }
 

@@ -2,15 +2,24 @@ use crate::anchor::{locate_record, AnchorStatus};
 use crate::fallback;
 use crate::git::{self, repo_relative, repo_root};
 use crate::grammar::language_for_path;
-use crate::link::{join_kind_ranges, join_kinds, link_lines, parse_target};
+use crate::link::{join_kind_ranges, link_lines, parse_target, record_for_hit};
 use crate::links::{self, LinkRecord};
-use crate::parse::{enclosing_hits, find_kind_hash, ParseSession};
+use crate::parse::{enclosing_hits, ParseSession};
 use anyhow::{anyhow, bail, Result};
 
-pub fn run(tag: &str, target: &str, kind: Option<&str>, lines: Option<usize>) -> Result<()> {
+pub fn run(
+    tag: &str,
+    target: &str,
+    kind: Option<&str>,
+    lines: Option<usize>,
+    scope: Option<&str>,
+) -> Result<()> {
     links::validate_tag(tag)?;
     if kind.is_some() && lines.is_some() {
         bail!("pass only one of --kind or --lines");
+    }
+    if scope.is_some() && lines.is_some() {
+        bail!("--scope cannot be combined with --lines");
     }
 
     let repo = repo_root()?;
@@ -35,7 +44,7 @@ pub fn run(tag: &str, target: &str, kind: Option<&str>, lines: Option<usize>) ->
     }
 
     let old = select_existing(&existing, &source, &rel, kind, lines)?;
-    let new_rec = build_replacement(tag, &rel, &source, line, kind, lines, &old)?;
+    let new_rec = build_replacement(tag, &rel, &source, line, kind, lines, scope, &old)?;
 
     records.retain(|record| record != &old);
     let printed = new_rec.line();
@@ -105,6 +114,7 @@ fn select_by_kind(existing: &[LinkRecord], kind: &str) -> Result<LinkRecord> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_replacement(
     tag: &str,
     file: &str,
@@ -112,18 +122,22 @@ fn build_replacement(
     line: usize,
     kind: Option<&str>,
     lines: Option<usize>,
+    scope: Option<&str>,
     old: &LinkRecord,
 ) -> Result<LinkRecord> {
     if let Some(n) = lines {
         return link_lines(tag, file, source, line, n);
     }
     if let Some(kind) = kind {
-        return link_kind_at(tag, file, source, line, kind);
+        return link_kind_at(tag, file, source, line, kind, scope);
     }
     if let Some(n) = old.is_lines_fallback() {
+        if scope.is_some() {
+            bail!("--scope cannot be combined with --lines");
+        }
         return link_lines(tag, file, source, line, n);
     }
-    link_kind_at(tag, file, source, line, &old.node_kind)
+    link_kind_at(tag, file, source, line, &old.node_kind, scope)
 }
 
 fn link_kind_at(
@@ -132,6 +146,7 @@ fn link_kind_at(
     source: &str,
     line: usize,
     kind: &str,
+    scope: Option<&str>,
 ) -> Result<LinkRecord> {
     let mut session = ParseSession::new()?;
     let Some(parsed) = session.parse_path(file, source)? else {
@@ -154,20 +169,6 @@ fn link_kind_at(
                 join_kind_ranges(&hits)
             )
         })?;
-    let matches = find_kind_hash(&parsed, &chosen.kind, &chosen.hash)?;
-    if matches.len() != 1 {
-        bail!(
-            "({}, {}) is not unique in {file} ({} matches); candidates: {}",
-            chosen.kind,
-            chosen.hash,
-            matches.len(),
-            join_kinds(&hits)
-        );
-    }
-    Ok(LinkRecord {
-        tag: tag.to_string(),
-        file: file.to_string(),
-        node_kind: chosen.kind,
-        hash: chosen.hash,
-    })
+    record_for_hit(tag, file, &parsed, &chosen, scope)
+        .map_err(|err| anyhow!("{err}; candidates: {}", join_kind_ranges(&hits)))
 }

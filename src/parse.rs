@@ -306,6 +306,77 @@ pub fn find_kind_hash(parsed: &ParsedFile, kind: &str, hash: &str) -> Result<Vec
         .collect())
 }
 
+/// True when `inner` sits strictly inside `outer`'s byte range.
+pub fn strictly_inside(outer: &NodeHit, inner: &NodeHit) -> bool {
+    outer.start_byte <= inner.start_byte
+        && inner.end_byte <= outer.end_byte
+        && (outer.start_byte < inner.start_byte || inner.end_byte < outer.end_byte)
+}
+
+pub fn find_kind_hash_inside(
+    parsed: &ParsedFile,
+    kind: &str,
+    hash: &str,
+    scope: &NodeHit,
+) -> Result<Vec<NodeHit>> {
+    Ok(find_kind_hash(parsed, kind, hash)?
+        .into_iter()
+        .filter(|hit| strictly_inside(scope, hit))
+        .collect())
+}
+
+fn find_node_by_span<'a>(
+    node: tree_sitter::Node<'a>,
+    start: usize,
+    end: usize,
+    kind: &str,
+) -> Option<tree_sitter::Node<'a>> {
+    if node.start_byte() == start && node.end_byte() == end && node.kind() == kind {
+        return Some(node);
+    }
+    for i in 0..node.named_child_count() as u32 {
+        if let Some(child) = node.named_child(i) {
+            if child.start_byte() <= start && end <= child.end_byte() {
+                if let Some(found) = find_node_by_span(child, start, end, kind) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Named AST ancestors of `hit`, innermost parent first. The hit itself is omitted.
+pub fn enclosing_ancestors(parsed: &ParsedFile, hit: &NodeHit) -> Result<Vec<NodeHit>> {
+    let Some(mut node) = find_node_by_span(
+        parsed.tree.root_node(),
+        hit.start_byte,
+        hit.end_byte,
+        &hit.kind,
+    ) else {
+        return Ok(Vec::new());
+    };
+    let mut ancestors = Vec::new();
+    while let Some(parent) = node.parent() {
+        if parent.is_named() {
+            ancestors.push(hit_from_node(parent, &parsed.source)?);
+        }
+        node = parent;
+    }
+    Ok(ancestors)
+}
+
+/// Innermost enclosing ancestor of `kind` around `hit`, if any.
+pub fn enclosing_ancestor_of_kind(
+    parsed: &ParsedFile,
+    hit: &NodeHit,
+    kind: &str,
+) -> Result<Option<NodeHit>> {
+    Ok(enclosing_ancestors(parsed, hit)?
+        .into_iter()
+        .find(|ancestor| ancestor.kind == kind))
+}
+
 pub fn format_range(start: usize, end: usize) -> String {
     if start == end {
         format!("{start}")

@@ -1,6 +1,6 @@
 use crate::fallback;
 use crate::links::LinkRecord;
-use crate::parse::{find_kind_hash, format_range, ParsedFile};
+use crate::parse::{find_kind_hash, find_kind_hash_inside, format_range, NodeHit, ParsedFile};
 use anyhow::Result;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -72,6 +72,47 @@ fn status_from_spans(mut spans: Vec<(usize, usize)>) -> AnchorStatus {
     }
 }
 
+pub fn locate_hits(record: &LinkRecord, parsed: &ParsedFile) -> Result<Vec<NodeHit>> {
+    let Some(scope) = &record.scope else {
+        return find_kind_hash(parsed, &record.node_kind, &record.hash);
+    };
+    let scopes = find_kind_hash(parsed, &scope.kind, &scope.hash)?;
+    match scopes.as_slice() {
+        [] => Ok(Vec::new()),
+        [scope_hit] => find_kind_hash_inside(parsed, &record.node_kind, &record.hash, scope_hit),
+        many => {
+            let mut hits = Vec::new();
+            for scope_hit in many {
+                hits.extend(find_kind_hash_inside(
+                    parsed,
+                    &record.node_kind,
+                    &record.hash,
+                    scope_hit,
+                )?);
+            }
+            if hits.is_empty() {
+                Ok(many.to_vec())
+            } else {
+                Ok(hits)
+            }
+        }
+    }
+}
+
+pub fn locate_unique_hit(record: &LinkRecord, parsed: &ParsedFile) -> Result<Option<NodeHit>> {
+    if let Some(scope) = &record.scope {
+        let scopes = find_kind_hash(parsed, &scope.kind, &scope.hash)?;
+        if scopes.len() != 1 {
+            return Ok(None);
+        }
+    }
+    let hits = locate_hits(record, parsed)?;
+    Ok(match hits.as_slice() {
+        [hit] => Some(hit.clone()),
+        _ => None,
+    })
+}
+
 pub fn locate_record(
     record: &LinkRecord,
     source: &str,
@@ -87,7 +128,22 @@ pub fn locate_record(
     let Some(parsed) = parsed else {
         return Ok(AnchorStatus::changed());
     };
-    let hits = find_kind_hash(parsed, &record.node_kind, &record.hash)?;
+    if let Some(scope) = &record.scope {
+        let scopes = find_kind_hash(parsed, &scope.kind, &scope.hash)?;
+        match scopes.as_slice() {
+            [] => return Ok(AnchorStatus::changed()),
+            [_] => {}
+            many => {
+                return Ok(AnchorStatus::Ambiguous {
+                    spans: many
+                        .iter()
+                        .map(|hit| (hit.start_line, hit.end_line))
+                        .collect(),
+                });
+            }
+        }
+    }
+    let hits = locate_hits(record, parsed)?;
     Ok(status_from_spans(
         hits.into_iter()
             .map(|hit| (hit.start_line, hit.end_line))
@@ -148,6 +204,7 @@ mod tests {
             file: "notes/contract.txt".into(),
             node_kind: "lines:1".into(),
             hash: hash.into(),
+            scope: None,
         }
     }
 
@@ -157,6 +214,7 @@ mod tests {
             file: "docs/spec.md".into(),
             node_kind: kind.into(),
             hash: hash.into(),
+            scope: None,
         }
     }
 
@@ -236,6 +294,64 @@ mod tests {
 
         let missing = "alpha\ncharlie\n";
         assert!(locate_record(&record, missing, None).unwrap().is_changed());
+    }
+
+    #[test]
+    fn scoped_anchor_distinguishes_duplicate_leaves() {
+        init_test_grammars();
+        let source = "\
+resource \"aws_instance\" \"staging\" {
+  timeout = \"3600s\"
+}
+
+resource \"aws_instance\" \"prod\" {
+  timeout = \"3600s\"
+}
+";
+        let parsed = parse_file("infra/main.tf", source)
+            .unwrap()
+            .expect("terraform grammar");
+        let hits = crate::parse::all_named_hits(&parsed).unwrap();
+        let leaf = hits
+            .iter()
+            .find(|hit| hit.kind == "attribute" && hit.start_line == 2)
+            .expect("staging attribute");
+        let scope = crate::parse::enclosing_ancestor_of_kind(&parsed, leaf, "block")
+            .unwrap()
+            .expect("staging block");
+        let record = LinkRecord {
+            tag: "tf.staging".into(),
+            file: "infra/main.tf".into(),
+            node_kind: "attribute".into(),
+            hash: leaf.hash.clone(),
+            scope: Some(crate::links::Scope {
+                kind: scope.kind.clone(),
+                hash: scope.hash.clone(),
+            }),
+        };
+        assert_eq!(
+            locate_record(&record, source, Some(&parsed)).unwrap(),
+            AnchorStatus::Unmodified {
+                start_line: 2,
+                end_line: 2,
+            }
+        );
+
+        let edited = "\
+resource \"aws_instance\" \"staging\" {
+  timeout = \"1800s\"
+}
+
+resource \"aws_instance\" \"prod\" {
+  timeout = \"3600s\"
+}
+";
+        let parsed_edited = parse_file("infra/main.tf", edited)
+            .unwrap()
+            .expect("terraform grammar");
+        assert!(locate_record(&record, edited, Some(&parsed_edited))
+            .unwrap()
+            .is_changed());
     }
 
     #[test]
