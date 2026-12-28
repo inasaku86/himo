@@ -9,9 +9,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use std::io::{self, IsTerminal, Write};
 
 pub fn run(tag: &str, target: &str, kind: Option<&str>, lines: Option<usize>) -> Result<()> {
-    if tag.trim().is_empty() {
-        bail!("tag must not be empty");
-    }
+    links::validate_tag(tag)?;
     if kind.is_some() && lines.is_some() {
         bail!("pass only one of --kind or --lines");
     }

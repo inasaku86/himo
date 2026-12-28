@@ -22,6 +22,7 @@ Use this skill when a repository should adopt `himo` for the first time. The goa
 
 2. **Propose tags**
    - Use dotted ids: `user.status`, `billing.retry`, `order.state`.
+   - Tags must be non-empty, must not contain whitespace or control characters, and must not start with `#`.
    - One tag per shared contract, reused at every location that must be reviewed together.
    - Prefer the coarsest node that still matches the contract (`list` / `enum_declaration` / `table`) unless sibling items need different tags (`list_item`).
 
@@ -45,7 +46,9 @@ Use this skill when a repository should adopt `himo` for the first time. The goa
 
 4. **Verify**
    - Confirm `links` is sorted 4-column text and contains every proposed tag at least twice when the contract is shared.
-   - Run `himo check --all`. A clean tree should print nothing.
+   - Run `himo check --all`. A clean tree should print nothing and exit `0`. Drift exits `1`.
+   - After reviewing related locations, run `himo update` or `himo update <tag>` to refresh hashes. If a remap is ambiguous, re-link manually.
+   - Remove a mistaken anchor with `himo unlink <tag>`, `himo unlink <tag> <file>`, or `himo unlink <tag> <file>:<line>`.
    - Do **not** edit Markdown or source to insert tags. `himo` is out-of-band by design.
 
 ## Output

@@ -9,6 +9,7 @@ pub mod links;
 pub mod parse;
 pub mod resolve;
 pub mod show;
+pub mod unlink;
 pub mod update;
 
 use anyhow::Result;
@@ -55,10 +56,19 @@ enum Commands {
         target: Option<String>,
     },
     /// Refresh hashes for changed anchors by mapping `HEAD` nodes through `git diff`.
-    Update,
+    Update {
+        /// Tags to refresh. Omit to update every changed link.
+        tags: Vec<String>,
+    },
+    /// Remove links for a tag, optionally limited to a file or `<file>:<line>`.
+    Unlink {
+        tag: String,
+        /// `<file>` or `<file>:<line>`. Omit to remove every link with `<tag>`.
+        target: Option<String>,
+    },
 }
 
-pub fn run() -> Result<()> {
+pub fn run() -> Result<u8> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Link {
@@ -66,10 +76,29 @@ pub fn run() -> Result<()> {
             target,
             kind,
             lines,
-        } => link::run(&tag, &target, kind.as_deref(), lines),
-        Commands::Check { base, all } => check::run(base.as_deref(), all),
-        Commands::Show { target } => show::run(target.as_deref()),
-        Commands::Update => update::run(),
+        } => {
+            link::run(&tag, &target, kind.as_deref(), lines)?;
+            Ok(0)
+        }
+        Commands::Check { base, all } => {
+            if check::run(base.as_deref(), all)? {
+                Ok(1)
+            } else {
+                Ok(0)
+            }
+        }
+        Commands::Show { target } => {
+            show::run(target.as_deref())?;
+            Ok(0)
+        }
+        Commands::Update { tags } => {
+            update::run(&tags)?;
+            Ok(0)
+        }
+        Commands::Unlink { tag, target } => {
+            unlink::run(&tag, target.as_deref())?;
+            Ok(0)
+        }
     }
 }
 

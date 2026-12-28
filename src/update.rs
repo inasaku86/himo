@@ -1,27 +1,51 @@
 use crate::anchor::{locate_record, AnchorStatus};
 use crate::fallback;
-use crate::git::{self, diff_file, map_span, parse_hunks, read_worktree, repo_root, show_head};
+use crate::git::{
+    self, diff_file, map_span, parse_hunks, read_worktree, replacement_changed_line_count,
+    repo_root, show_head,
+};
 use crate::links::{self, LinkRecord};
-use crate::parse::{all_named_hits, find_kind_hash, ParseSession};
+use crate::parse::{all_named_hits, find_kind_hash, NodeHit, ParseSession};
 use anyhow::Result;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-pub fn run() -> Result<()> {
+pub fn run(tags: &[String]) -> Result<()> {
     let repo = repo_root()?;
     let path = crate::links_path(&repo);
     let records = links::load_links(&path)?;
     if records.is_empty() {
-        return Ok(());
+        if tags.is_empty() {
+            return Ok(());
+        }
+        anyhow::bail!("unknown tag `{}`", tags[0]);
     }
 
-    let files: BTreeSet<String> = records.iter().map(|r| r.file.clone()).collect();
+    if !tags.is_empty() {
+        for tag in tags {
+            if !records.iter().any(|record| record.tag == *tag) {
+                anyhow::bail!("unknown tag `{tag}`");
+            }
+        }
+    }
+
+    let selected: Vec<LinkRecord> = if tags.is_empty() {
+        records.clone()
+    } else {
+        records
+            .iter()
+            .filter(|record| tags.iter().any(|tag| tag == &record.tag))
+            .cloned()
+            .collect()
+    };
+
+    let files: BTreeSet<String> = selected.iter().map(|r| r.file.clone()).collect();
     let mut next = records.clone();
     let mut manual = Vec::new();
     let mut updated = 0usize;
 
     for file in files {
-        updated += update_file(&repo, &file, &records, &mut next, &mut manual)?;
+        updated += update_file(&repo, &file, &selected, &mut next, &mut manual)?;
     }
 
     if updated > 0 {
@@ -146,19 +170,42 @@ fn refresh_record(
 
     let head_hits = all_named_hits(parsed_head).map_err(|e| format!("{}: {e}", rec.file))?;
     let candidates = all_named_hits(parsed_now).map_err(|e| format!("{}: {e}", rec.file))?;
-    let mut same_kind: Vec<_> = candidates
+    let overlapping: Vec<_> = candidates
         .into_iter()
         .filter(|h| h.kind == rec.node_kind)
+        .filter(|h| {
+            overlap_lines(h.start_line, h.end_line, mapped_start, mapped_end) > 0
+                || (h.start_line <= mapped_start && mapped_start <= h.end_line)
+        })
         .collect();
-    same_kind.sort_by_key(|h| {
-        let overlap = overlap_lines(h.start_line, h.end_line, mapped_start, mapped_end);
-        let dist = line_distance(h.start_line, mapped_start);
-        (std::cmp::Reverse(overlap), dist, h.end_byte - h.start_byte)
-    });
-    let Some(new_hit) = same_kind.into_iter().find(|h| {
-        overlap_lines(h.start_line, h.end_line, mapped_start, mapped_end) > 0
-            || (h.start_line <= mapped_start && mapped_start <= h.end_line)
-    }) else {
+    if overlapping.is_empty() {
+        return Err(format!(
+            "{}: no updated `{}` node near lines {mapped_start}-{mapped_end}; re-link `{}` manually (moved across files?)",
+            rec.file, rec.node_kind, rec.tag
+        ));
+    }
+
+    let novel: Vec<_> = overlapping
+        .iter()
+        .filter(|hit| {
+            !head_hits
+                .iter()
+                .any(|old| old.kind == hit.kind && old.hash == hit.hash)
+        })
+        .collect();
+    // Nested nodes of the same kind can both overlap the mapped span. Sibling
+    // items cannot be told apart, so refuse to guess and require a re-link.
+    if has_sibling_overlap(&overlapping) || (novel.len() > 1 && has_sibling_overlap_refs(&novel)) {
+        return Err(format!(
+            "{}: multiple `{}` candidates near lines {mapped_start}-{mapped_end}; re-link `{}` manually",
+            rec.file, rec.node_kind, rec.tag
+        ));
+    }
+    let Some(new_hit) = overlapping
+        .iter()
+        .min_by_key(|hit| hit.end_byte - hit.start_byte)
+        .cloned()
+    else {
         return Err(format!(
             "{}: no updated `{}` node near lines {mapped_start}-{mapped_end}; re-link `{}` manually (moved across files?)",
             rec.file, rec.node_kind, rec.tag
@@ -220,6 +267,12 @@ fn refresh_lines(
             rec.file, rec.tag
         ));
     };
+    if replacement_changed_line_count(old_start, old_end, hunks) {
+        return Err(format!(
+            "{}: lines:{n} window for `{}` overlaps an ambiguous edit; re-link manually",
+            rec.file, rec.tag
+        ));
+    }
     let Some(new_hash) = fallback::hash_window_at(worktree, mapped_start, n) else {
         return Err(format!(
             "{}: mapped lines:{n} window at {mapped_start} is past end of file; re-link `{}` manually",
@@ -251,6 +304,30 @@ fn overlap_lines(a0: usize, a1: usize, b0: usize, b1: usize) -> usize {
     }
 }
 
-fn line_distance(a: usize, b: usize) -> usize {
-    a.abs_diff(b)
+fn span_contains(outer: &NodeHit, inner: &NodeHit) -> bool {
+    outer.start_byte <= inner.start_byte
+        && inner.end_byte <= outer.end_byte
+        && (outer.start_byte < inner.start_byte || inner.end_byte < outer.end_byte)
+}
+
+fn has_sibling_overlap(hits: &[NodeHit]) -> bool {
+    for i in 0..hits.len() {
+        for j in (i + 1)..hits.len() {
+            if !span_contains(&hits[i], &hits[j]) && !span_contains(&hits[j], &hits[i]) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_sibling_overlap_refs(hits: &[&NodeHit]) -> bool {
+    for i in 0..hits.len() {
+        for j in (i + 1)..hits.len() {
+            if !span_contains(hits[i], hits[j]) && !span_contains(hits[j], hits[i]) {
+                return true;
+            }
+        }
+    }
+    false
 }
