@@ -1,16 +1,19 @@
 use crate::anchor::{format_location, locate_record, locate_unique_hit, AnchorStatus};
-use crate::baseline::find_baseline;
+use crate::baseline::{find_baseline, source_has_hash_in_session, Baseline, HISTORY_LIMIT};
 use crate::claim::{hit_matches_claimed_span, unique_unmodified_hits};
 use crate::fallback;
-use crate::git::{diff_from, map_span, parse_hunks, read_worktree, rename_map, resolve_rename};
+use crate::git::{
+    diff_from, map_span, parse_hunks, read_worktree, recent_commits, rename_map, resolve_rename,
+    show_blob, show_head, Hunk,
+};
 use crate::links::{self, LinkRecord};
 use crate::parse::{
     self, enclosing_ancestor_of_kind, find_kind_scope_hash, format_range, hit_preview,
-    overlap_lines, scope_header_for_hit,
+    overlap_lines, scope_header_for_hit, ParseSession, ParsedFile,
 };
 use anyhow::Result;
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 const SNIPPET_LINE_CAP: usize = 12;
@@ -104,51 +107,146 @@ fn map_changed_file(
     records: &[&LinkRecord],
     statuses: &[AnchorStatus],
 ) -> Result<Vec<Option<(usize, usize)>>> {
+    let mut mapper = ChangeMapper::new(repo, file)?;
     let mut mapped = Vec::with_capacity(records.len());
     for (record, status) in records.iter().zip(statuses) {
         if !status.is_changed() {
             mapped.push(None);
             continue;
         }
-        mapped.push(map_changed_record(repo, file, record)?);
+        mapped.push(mapper.map_record(record)?);
     }
     Ok(mapped)
 }
 
-fn map_changed_record(
-    repo: &Path,
-    file: &str,
-    record: &LinkRecord,
-) -> Result<Option<(usize, usize)>> {
-    let Some(baseline) = find_baseline(repo, record)? else {
-        return Ok(None);
-    };
-    let hunks = match diff_from(repo, baseline.rev.as_deref(), file) {
-        Ok(diff) => parse_hunks(&diff),
-        Err(_) => return Ok(None),
-    };
-    map_changed_span(record, &baseline.source, &hunks)
+struct ChangeMapper<'a> {
+    repo: &'a Path,
+    file: &'a str,
+    session: ParseSession,
+    head: Option<Option<String>>,
+    commits: Option<Vec<String>>,
+    blobs: HashMap<String, Option<String>>,
+    parsed: HashMap<String, Option<ParsedFile>>,
+    hunks: HashMap<String, Option<Vec<Hunk>>>,
 }
 
-fn map_changed_span(
-    record: &LinkRecord,
-    baseline_src: &str,
-    hunks: &[crate::git::Hunk],
-) -> Result<Option<(usize, usize)>> {
-    if let Some(n) = record.is_lines_fallback() {
-        let hits = fallback::find_windows(baseline_src, n, &record.hash);
-        let Some(&(start, end)) = hits.first() else {
+impl<'a> ChangeMapper<'a> {
+    fn new(repo: &'a Path, file: &'a str) -> Result<Self> {
+        Ok(Self {
+            repo,
+            file,
+            session: ParseSession::new()?,
+            head: None,
+            commits: None,
+            blobs: HashMap::new(),
+            parsed: HashMap::new(),
+            hunks: HashMap::new(),
+        })
+    }
+
+    fn map_record(&mut self, record: &LinkRecord) -> Result<Option<(usize, usize)>> {
+        let Some(baseline) = self.find_baseline(record)? else {
             return Ok(None);
         };
-        return Ok(map_span(start, end, hunks));
+        let Some(hunks) = self.hunks_for(baseline.rev.as_deref())? else {
+            return Ok(None);
+        };
+        self.map_span(record, &baseline, &hunks)
     }
-    let Some(parsed) = parse::parse_file(&record.file, baseline_src)? else {
-        return Ok(None);
-    };
-    let Some(old) = locate_unique_hit(record, &parsed)? else {
-        return Ok(None);
-    };
-    Ok(map_span(old.start_line, old.end_line, hunks))
+
+    fn head_source(&mut self) -> Result<Option<String>> {
+        if self.head.is_none() {
+            self.head = Some(show_head(self.repo, self.file)?);
+        }
+        Ok(self.head.clone().flatten())
+    }
+
+    fn blob(&mut self, rev: &str) -> Result<Option<String>> {
+        if let Some(cached) = self.blobs.get(rev) {
+            return Ok(cached.clone());
+        }
+        let source = show_blob(self.repo, rev, self.file)?;
+        self.blobs.insert(rev.to_string(), source.clone());
+        Ok(source)
+    }
+
+    fn commits(&mut self) -> Result<Vec<String>> {
+        if self.commits.is_none() {
+            self.commits = Some(recent_commits(self.repo, self.file, HISTORY_LIMIT)?);
+        }
+        Ok(self.commits.clone().unwrap_or_default())
+    }
+
+    fn find_baseline(&mut self, record: &LinkRecord) -> Result<Option<Baseline>> {
+        let head_src = self.head_source()?;
+        if let Some(head_src) = head_src.as_ref() {
+            if source_has_hash_in_session(&mut self.session, record, head_src)? {
+                return Ok(Some(Baseline {
+                    source: head_src.clone(),
+                    rev: None,
+                }));
+            }
+        }
+        for commit in self.commits()? {
+            let Some(source) = self.blob(&commit)? else {
+                continue;
+            };
+            if head_src.as_ref() == Some(&source) {
+                continue;
+            }
+            if source_has_hash_in_session(&mut self.session, record, &source)? {
+                return Ok(Some(Baseline {
+                    source,
+                    rev: Some(commit),
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    fn hunks_for(&mut self, rev: Option<&str>) -> Result<Option<Vec<Hunk>>> {
+        let key = rev.unwrap_or("HEAD").to_string();
+        if let Some(cached) = self.hunks.get(&key) {
+            return Ok(cached.clone());
+        }
+        let hunks = match diff_from(self.repo, rev, self.file) {
+            Ok(diff) => Some(parse_hunks(&diff)),
+            Err(_) => None,
+        };
+        self.hunks.insert(key, hunks.clone());
+        Ok(hunks)
+    }
+
+    fn parsed_baseline(&mut self, key: &str, source: &str) -> Result<Option<&ParsedFile>> {
+        if !self.parsed.contains_key(key) {
+            let parsed = self.session.parse_path(self.file, source)?;
+            self.parsed.insert(key.to_string(), parsed);
+        }
+        Ok(self.parsed.get(key).and_then(|parsed| parsed.as_ref()))
+    }
+
+    fn map_span(
+        &mut self,
+        record: &LinkRecord,
+        baseline: &Baseline,
+        hunks: &[Hunk],
+    ) -> Result<Option<(usize, usize)>> {
+        if let Some(n) = record.is_lines_fallback() {
+            let hits = fallback::find_windows(&baseline.source, n, &record.hash);
+            let Some(&(start, end)) = hits.first() else {
+                return Ok(None);
+            };
+            return Ok(map_span(start, end, hunks));
+        }
+        let key = baseline.rev.clone().unwrap_or_else(|| "HEAD".to_string());
+        let Some(parsed) = self.parsed_baseline(&key, &baseline.source)? else {
+            return Ok(None);
+        };
+        let Some(old) = locate_unique_hit(record, parsed)? else {
+            return Ok(None);
+        };
+        Ok(map_span(old.start_line, old.end_line, hunks))
+    }
 }
 
 pub fn group_by_tag<'a>(resolved: Vec<Resolved<'a>>) -> BTreeMap<&'a str, Vec<Resolved<'a>>> {

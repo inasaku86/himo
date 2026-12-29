@@ -1,7 +1,11 @@
-use crate::grammar::{language_for_path, GrammarLoader};
+use crate::grammar::{language_for_path, load_wasm_bytes};
 use crate::hash::{hash_text, unify_newlines};
 use anyhow::{anyhow, Result};
-use tree_sitter::{Node, Parser, Tree, WasmStore};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use tree_sitter::wasmtime::Engine;
+use tree_sitter::{Language, Node, Parser, Tree, WasmStore};
 
 #[derive(Clone, Debug)]
 pub struct NodeHit {
@@ -18,22 +22,91 @@ pub struct NodeHit {
 pub struct ParsedFile {
     pub source: String,
     pub tree: Tree,
+    hits: OnceLock<Vec<NodeHit>>,
+    index: OnceLock<HitIndex>,
+    kind_hits: Mutex<HashMap<String, Vec<NodeHit>>>,
+    scope_hits: Mutex<HashMap<String, Vec<NodeHit>>>,
+}
+
+struct HitIndex {
+    by_kind_hash: HashMap<String, HashMap<String, Vec<usize>>>,
+    by_kind_scope: HashMap<String, HashMap<String, Vec<usize>>>,
+}
+
+impl HitIndex {
+    fn build(hits: &[NodeHit]) -> Self {
+        let mut by_kind_hash: HashMap<String, HashMap<String, Vec<usize>>> = HashMap::new();
+        let mut by_kind_scope: HashMap<String, HashMap<String, Vec<usize>>> = HashMap::new();
+        for (idx, hit) in hits.iter().enumerate() {
+            by_kind_hash
+                .entry(hit.kind.clone())
+                .or_default()
+                .entry(hit.hash.clone())
+                .or_default()
+                .push(idx);
+            by_kind_scope
+                .entry(hit.kind.clone())
+                .or_default()
+                .entry(hit.scope_hash.clone())
+                .or_default()
+                .push(idx);
+        }
+        Self {
+            by_kind_hash,
+            by_kind_scope,
+        }
+    }
+
+    fn lookup<'a>(
+        map: &'a HashMap<String, HashMap<String, Vec<usize>>>,
+        kind: &str,
+        hash: &str,
+    ) -> &'a [usize] {
+        map.get(kind)
+            .and_then(|by_hash| by_hash.get(hash))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
 }
 
 pub struct ParseSession {
-    loader: GrammarLoader,
     parser: Parser,
+    languages: HashMap<String, Language>,
+    _engine: Engine,
 }
 
 impl ParseSession {
     pub fn new() -> Result<Self> {
-        let loader = GrammarLoader::new()?;
+        let engine = Engine::default();
         let mut parser = Parser::new();
-        let store = WasmStore::new(loader.engine()).map_err(|e| anyhow!("wasm store: {e:?}"))?;
+        let store = WasmStore::new(&engine).map_err(|e| anyhow!("wasm store: {e:?}"))?;
         parser
             .set_wasm_store(store)
             .map_err(|e| anyhow!("set wasm store: {e}"))?;
-        Ok(Self { loader, parser })
+        Ok(Self {
+            parser,
+            languages: HashMap::new(),
+            _engine: engine,
+        })
+    }
+
+    fn language(&mut self, name: &str) -> Result<Language> {
+        if let Some(lang) = self.languages.get(name) {
+            return Ok(lang.clone());
+        }
+        let bytes = load_wasm_bytes(name)?;
+        let mut store = self
+            .parser
+            .take_wasm_store()
+            .ok_or_else(|| anyhow!("parser missing wasm store"))?;
+        let loaded = store.load_language(name, &bytes);
+        self.parser
+            .set_wasm_store(store)
+            .map_err(|e| anyhow!("set wasm store: {e}"))?;
+        let lang = loaded
+            .map_err(|e| anyhow!("load wasm grammar `{name}`: {} ({:?})", e.message, e.kind))?;
+        self.languages.insert(name.to_string(), lang.clone());
+        Ok(lang)
     }
 
     pub fn parse_path(&mut self, path: &str, source: &str) -> Result<Option<ParsedFile>> {
@@ -47,7 +120,7 @@ impl ParseSession {
     }
 
     fn parse_language(&mut self, language: &str, source: &str) -> Result<ParsedFile> {
-        let lang = self.loader.language(language)?;
+        let lang = self.language(language)?;
         self.parser
             .set_language(&lang)
             .map_err(|e| anyhow!("set language {language}: {e}"))?;
@@ -58,12 +131,28 @@ impl ParseSession {
         Ok(ParsedFile {
             source: source.to_string(),
             tree,
+            hits: OnceLock::new(),
+            index: OnceLock::new(),
+            kind_hits: Mutex::new(HashMap::new()),
+            scope_hits: Mutex::new(HashMap::new()),
         })
     }
 }
 
+thread_local! {
+    static PARSE_SESSION: RefCell<Option<ParseSession>> = const { RefCell::new(None) };
+}
+
 pub fn parse_file(path: &str, source: &str) -> Result<Option<ParsedFile>> {
-    ParseSession::new()?.parse_path(path, source)
+    PARSE_SESSION.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(ParseSession::new()?);
+        }
+        slot.as_mut()
+            .expect("parse session initialized")
+            .parse_path(path, source)
+    })
 }
 
 fn line_span(node: Node) -> (usize, usize) {
@@ -83,13 +172,31 @@ fn node_text<'a>(node: Node, source: &'a str) -> Result<&'a str> {
 }
 
 fn hit_from_node(node: Node, source: &str) -> Result<NodeHit> {
-    let text = node_text(node, source)?;
+    hit_from_node_opts(node, source, true, true)
+}
+
+fn hit_from_node_opts(
+    node: Node,
+    source: &str,
+    hash_body: bool,
+    hash_scope: bool,
+) -> Result<NodeHit> {
     let (start_line, end_line) = line_span(node);
     let kind = node.kind();
+    let hash = if hash_body {
+        hash_node_text(kind, node_text(node, source)?)
+    } else {
+        String::new()
+    };
+    let scope_hash = if hash_scope {
+        hash_text(&scope_header_from_node(node, source))
+    } else {
+        String::new()
+    };
     Ok(NodeHit {
         kind: kind.to_string(),
-        hash: hash_node_text(kind, text),
-        scope_hash: hash_text(&scope_header_from_node(node, source)),
+        hash,
+        scope_hash,
         start_line,
         end_line,
         start_byte: node.start_byte(),
@@ -358,23 +465,69 @@ fn is_direct_parent_same_kind(node: Node) -> bool {
 }
 
 fn walk_named<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
-    if node.is_named() && !is_direct_parent_same_kind(node) {
+    walk_named_filter(node, None, out);
+}
+
+fn walk_named_filter<'a>(node: Node<'a>, kind: Option<&str>, out: &mut Vec<Node<'a>>) {
+    if node.is_named()
+        && !is_direct_parent_same_kind(node)
+        && kind.is_none_or(|want| node.kind() == want)
+    {
         out.push(node);
     }
     for i in 0..node.named_child_count() as u32 {
         if let Some(child) = node.named_child(i) {
-            walk_named(child, out);
+            walk_named_filter(child, kind, out);
         }
     }
 }
 
-pub fn all_named_hits(parsed: &ParsedFile) -> Result<Vec<NodeHit>> {
+fn collect_kind_hits(
+    parsed: &ParsedFile,
+    kind: &str,
+    hash_body: bool,
+    hash_scope: bool,
+) -> Result<Vec<NodeHit>> {
+    let mut nodes = Vec::new();
+    walk_named_filter(parsed.tree.root_node(), Some(kind), &mut nodes);
+    nodes
+        .into_iter()
+        .map(|n| hit_from_node_opts(n, &parsed.source, hash_body, hash_scope))
+        .collect()
+}
+
+fn compute_named_hits(parsed: &ParsedFile) -> Result<Vec<NodeHit>> {
     let mut nodes = Vec::new();
     walk_named(parsed.tree.root_node(), &mut nodes);
     nodes
         .into_iter()
         .map(|n| hit_from_node(n, &parsed.source))
         .collect()
+}
+
+fn cached_hits(parsed: &ParsedFile) -> Result<&[NodeHit]> {
+    if parsed.hits.get().is_none() {
+        let hits = compute_named_hits(parsed)?;
+        let _ = parsed.hits.set(hits);
+    }
+    Ok(parsed.hits.get().expect("named hits cached").as_slice())
+}
+
+fn cached_index(parsed: &ParsedFile) -> Result<&HitIndex> {
+    let hits = cached_hits(parsed)?;
+    if parsed.index.get().is_none() {
+        let _ = parsed.index.set(HitIndex::build(hits));
+    }
+    Ok(parsed.index.get().expect("hit index cached"))
+}
+
+fn hits_at(parsed: &ParsedFile, indexes: &[usize]) -> Result<Vec<NodeHit>> {
+    let hits = cached_hits(parsed)?;
+    Ok(indexes.iter().map(|&idx| hits[idx].clone()).collect())
+}
+
+pub fn all_named_hits(parsed: &ParsedFile) -> Result<Vec<NodeHit>> {
+    Ok(cached_hits(parsed)?.to_vec())
 }
 
 pub fn enclosing_hits(parsed: &ParsedFile, line: usize) -> Result<Vec<NodeHit>> {
@@ -402,10 +555,26 @@ pub fn kind_hash_matches(parsed: &ParsedFile, hit: &NodeHit) -> Result<usize> {
 }
 
 pub fn find_kind_hash(parsed: &ParsedFile, kind: &str, hash: &str) -> Result<Vec<NodeHit>> {
-    let hits = all_named_hits(parsed)?;
-    Ok(hits
-        .into_iter()
-        .filter(|h| h.kind == kind && h.hash == hash)
+    if parsed.hits.get().is_some() {
+        let index = cached_index(parsed)?;
+        return hits_at(parsed, HitIndex::lookup(&index.by_kind_hash, kind, hash));
+    }
+    let mut cache = parsed
+        .kind_hits
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !cache.contains_key(kind) {
+        cache.insert(
+            kind.to_string(),
+            collect_kind_hits(parsed, kind, true, false)?,
+        );
+    }
+    Ok(cache
+        .get(kind)
+        .expect("kind hits cached")
+        .iter()
+        .filter(|hit| hit.hash == hash)
+        .cloned()
         .collect())
 }
 
@@ -415,9 +584,29 @@ pub fn find_kind_scope_hash(
     kind: &str,
     scope_hash: &str,
 ) -> Result<Vec<NodeHit>> {
-    Ok(all_named_hits(parsed)?
-        .into_iter()
-        .filter(|h| h.kind == kind && h.scope_hash == scope_hash)
+    if parsed.hits.get().is_some() {
+        let index = cached_index(parsed)?;
+        return hits_at(
+            parsed,
+            HitIndex::lookup(&index.by_kind_scope, kind, scope_hash),
+        );
+    }
+    let mut cache = parsed
+        .scope_hits
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !cache.contains_key(kind) {
+        cache.insert(
+            kind.to_string(),
+            collect_kind_hits(parsed, kind, false, true)?,
+        );
+    }
+    Ok(cache
+        .get(kind)
+        .expect("scope hits cached")
+        .iter()
+        .filter(|hit| hit.scope_hash == scope_hash)
+        .cloned()
         .collect())
 }
 
