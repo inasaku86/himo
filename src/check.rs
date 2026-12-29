@@ -60,12 +60,20 @@ pub fn run(base: Option<&str>, all: bool, verbose: bool) -> Result<bool> {
         return Ok(false);
     }
 
-    let peer_files: BTreeSet<String> = records
+    let extra_files: BTreeSet<String> = records
         .iter()
         .filter(|r| tags_needing_attention.contains(r.tag.as_str()))
         .map(|r| r.file.clone())
+        .filter(|file| !scan_files.contains(file))
         .collect();
-    let resolved = resolve_files(&repo, &records, &peer_files, scan_all)?;
+    let mut resolved: Vec<_> = changed_status
+        .into_iter()
+        .filter(|item| tags_needing_attention.contains(item.record.tag.as_str()))
+        .collect();
+    if !extra_files.is_empty() {
+        resolved.extend(resolve_files(&repo, &records, &extra_files, scan_all)?);
+        resolved.retain(|item| tags_needing_attention.contains(item.record.tag.as_str()));
+    }
     print_tags(
         resolved,
         Some(&tags_needing_attention),

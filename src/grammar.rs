@@ -154,6 +154,22 @@ fn download_wasm(language: &str, url: &str) -> Result<PathBuf> {
 }
 
 pub fn load_wasm_bytes(language: &str) -> Result<Vec<u8>> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, Vec<u8>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(bytes) = guard.get(language) {
+            return Ok(bytes.clone());
+        }
+    }
+    let bytes = load_wasm_bytes_uncached(language)?;
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(language.to_string(), bytes.clone());
+    }
+    Ok(bytes)
+}
+
+fn load_wasm_bytes_uncached(language: &str) -> Result<Vec<u8>> {
     if let Some(path) = find_wasm(language) {
         return fs::read(&path).with_context(|| format!("read {}", path.display()));
     }

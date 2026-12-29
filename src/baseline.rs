@@ -2,11 +2,11 @@ use crate::anchor::locate_record;
 use crate::fallback;
 use crate::git::{recent_commits, show_blob, show_head};
 use crate::links::LinkRecord;
-use crate::parse::ParseSession;
+use crate::parse::{self, ParseSession};
 use anyhow::Result;
 use std::path::Path;
 
-const HISTORY_LIMIT: usize = 20;
+pub(crate) const HISTORY_LIMIT: usize = 20;
 
 #[derive(Clone, Debug)]
 pub struct Baseline {
@@ -18,10 +18,9 @@ pub struct Baseline {
 ///
 /// Prefers `HEAD`, then the most recent of the last 20 commits for that path.
 pub fn find_baseline(repo: &Path, record: &LinkRecord) -> Result<Option<Baseline>> {
-    let mut session = ParseSession::new()?;
     let head_src = show_head(repo, &record.file)?;
     if let Some(head_src) = head_src.as_ref() {
-        if source_has_hash(&mut session, record, head_src)? {
+        if source_has_hash(record, head_src)? {
             return Ok(Some(Baseline {
                 source: head_src.clone(),
                 rev: None,
@@ -35,7 +34,7 @@ pub fn find_baseline(repo: &Path, record: &LinkRecord) -> Result<Option<Baseline
         if head_src.as_ref() == Some(&source) {
             continue;
         }
-        if source_has_hash(&mut session, record, &source)? {
+        if source_has_hash(record, &source)? {
             return Ok(Some(Baseline {
                 source,
                 rev: Some(commit),
@@ -45,7 +44,17 @@ pub fn find_baseline(repo: &Path, record: &LinkRecord) -> Result<Option<Baseline
     Ok(None)
 }
 
-pub fn source_has_hash(
+pub fn source_has_hash(record: &LinkRecord, source: &str) -> Result<bool> {
+    if let Some(n) = record.is_lines_fallback() {
+        return Ok(!fallback::find_windows(source, n, &record.hash).is_empty());
+    }
+    let Some(parsed) = parse::parse_file(&record.file, source)? else {
+        return Ok(false);
+    };
+    Ok(!locate_record(record, source, Some(&parsed))?.is_changed())
+}
+
+pub fn source_has_hash_in_session(
     session: &mut ParseSession,
     record: &LinkRecord,
     source: &str,
