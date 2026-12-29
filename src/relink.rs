@@ -152,9 +152,7 @@ fn link_kind_at(
     if hits.is_empty() {
         bail!("no AST nodes enclose {file}:{line}");
     }
-    let chosen = hits
-        .iter()
-        .find(|hit| hit.kind == kind)
+    let chosen = crate::scope::find_enclosing_kind(&hits, kind)
         .cloned()
         .ok_or_else(|| {
             anyhow!(

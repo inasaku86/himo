@@ -117,6 +117,22 @@ pub fn auto_scope_kind(parsed: &ParsedFile, hit: &NodeHit) -> Result<Option<Stri
 }
 
 pub fn pick_narrowest_scopable(parsed: &ParsedFile, hits: &[NodeHit]) -> Result<Option<NodeHit>> {
+    // Body-only wrappers (`body`, `statement_block`, …) often share a span with
+    // the leaf they contain (`attribute`, `pair`). Prefer that leaf so `--match`
+    // binds the assignment.
+    if let Some(hit) = first_scopable(
+        parsed,
+        hits.iter().filter(|hit| !is_scope_body_kind(&hit.kind)),
+    )? {
+        return Ok(Some(hit));
+    }
+    first_scopable(parsed, hits.iter())
+}
+
+fn first_scopable<'a, I>(parsed: &ParsedFile, hits: I) -> Result<Option<NodeHit>>
+where
+    I: IntoIterator<Item = &'a NodeHit>,
+{
     for hit in hits {
         let matches = kind_hash_matches(parsed, hit)?;
         if matches == 1 {
@@ -186,5 +202,7 @@ pub fn format_candidates_or_kinds(parsed: &ParsedFile, hits: &[NodeHit]) -> Stri
 }
 
 pub fn find_enclosing_kind<'a>(hits: &'a [NodeHit], kind: &str) -> Option<&'a NodeHit> {
-    hits.iter().find(|hit| hit.kind == kind)
+    hits.iter()
+        .filter(|hit| hit.kind == kind)
+        .min_by_key(|hit| (hit.end_byte.saturating_sub(hit.start_byte), hit.start_byte))
 }
