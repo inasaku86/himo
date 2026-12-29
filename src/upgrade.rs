@@ -66,7 +66,7 @@ fn user_agent() -> String {
 }
 
 fn fetch_latest_release() -> Result<GithubRelease> {
-    let response = ureq::get(RELEASES_LATEST)
+    let response = crate::http::get(RELEASES_LATEST)
         .set("User-Agent", &user_agent())
         .set("Accept", "application/vnd.github+json")
         .call()
@@ -118,7 +118,7 @@ fn apply_upgrade(release: &GithubRelease) -> Result<()> {
 }
 
 fn download_bytes(url: &str) -> Result<Vec<u8>> {
-    let response = ureq::get(url)
+    let response = crate::http::get(url)
         .set("User-Agent", &user_agent())
         .call()
         .with_context(|| format!("download {url}"))?;

@@ -143,7 +143,7 @@ fn download_wasm(language: &str, url: &str) -> Result<PathBuf> {
     fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     let dest = dir.join(format!("{language}.wasm"));
     let tmp = dir.join(format!("{language}.wasm.tmp"));
-    let response = ureq::get(url)
+    let response = crate::http::get(url)
         .call()
         .with_context(|| format!("download {language} grammar from {url}"))?;
     let mut reader = response.into_reader();

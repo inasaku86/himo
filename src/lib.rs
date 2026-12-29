@@ -6,6 +6,7 @@ pub mod fallback;
 pub mod git;
 pub mod grammar;
 pub mod hash;
+pub mod http;
 pub mod link;
 pub mod links;
 pub mod parse;
