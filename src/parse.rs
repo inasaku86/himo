@@ -346,8 +346,19 @@ fn split_pipe_cells(line: &str) -> (bool, bool, Vec<String>) {
     (leading, trailing, cells)
 }
 
+/// True when `node`'s immediate parent has the same `kind()`.
+///
+/// Left/right-recursive chains (`union_type` > `union_type`,
+/// `binary_expression` > `binary_expression`) form a contiguous same-kind
+/// parent chain. Container nesting (`array_element_initializer` >
+/// `array_creation_expression` > `array_element_initializer`) does not.
+fn is_direct_parent_same_kind(node: Node) -> bool {
+    node.parent()
+        .is_some_and(|parent| parent.kind() == node.kind())
+}
+
 fn walk_named<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
-    if node.is_named() {
+    if node.is_named() && !is_direct_parent_same_kind(node) {
         out.push(node);
     }
     for i in 0..node.named_child_count() as u32 {
@@ -375,24 +386,14 @@ pub fn enclosing_hits(parsed: &ParsedFile, line: usize) -> Result<Vec<NodeHit>> 
     hits.dedup_by(|a, b| {
         a.kind == b.kind && a.start_byte == b.start_byte && a.end_byte == b.end_byte
     });
-    drop_nested_same_kind(&mut hits);
-    // YAML and similar grammars often emit several sibling nodes of the same kind on
-    // one line (flow_node / plain_scalar for a key and a value). Keep the
-    // innermost remaining span so candidate lists stay readable.
+    // Direct-parent same-kind chains are already collapsed to the outermost
+    // node in `all_named_hits`. Remaining same-kind hits on this line are
+    // either siblings or container-nested (PHP arrays, JSON pairs, Markdown
+    // list items). Keep the innermost remaining span so `himo link --kind`
+    // binds the targeted inner node, and so YAML sibling nodes stay readable.
     let mut seen = std::collections::HashSet::new();
     hits.retain(|h| seen.insert((h.kind.clone(), h.start_line, h.end_line)));
     Ok(hits)
-}
-
-/// Nested nodes of the same kind on one line (TS `union_type`, chained
-/// `binary_expression`, …) should bind the outermost/widest span.
-fn drop_nested_same_kind(hits: &mut Vec<NodeHit>) {
-    let snapshot = hits.clone();
-    hits.retain(|inner| {
-        !snapshot
-            .iter()
-            .any(|outer| outer.kind == inner.kind && strictly_inside(outer, inner))
-    });
 }
 
 /// Count how many nodes in `parsed` share this hit's `(kind, hash)`.
@@ -402,26 +403,10 @@ pub fn kind_hash_matches(parsed: &ParsedFile, hit: &NodeHit) -> Result<usize> {
 
 pub fn find_kind_hash(parsed: &ParsedFile, kind: &str, hash: &str) -> Result<Vec<NodeHit>> {
     let hits = all_named_hits(parsed)?;
-    let matches: Vec<NodeHit> = hits
-        .iter()
-        .filter(|h| h.kind == kind && h.hash == hash)
-        .cloned()
-        .collect();
-    Ok(retain_outermost_same_kind(&hits, matches))
-}
-
-/// Drop matches nested inside another node of the same kind. After
-/// `'a' | 'b' | 'c'` grows to `'a' | 'b' | 'c' | 'd'`, the old full union
-/// still exists as an inner fragment with the same hash; locating that
-/// fragment would hide the append.
-fn retain_outermost_same_kind(all: &[NodeHit], matches: Vec<NodeHit>) -> Vec<NodeHit> {
-    matches
+    Ok(hits
         .into_iter()
-        .filter(|hit| {
-            !all.iter()
-                .any(|outer| outer.kind == hit.kind && strictly_inside(outer, hit))
-        })
-        .collect()
+        .filter(|h| h.kind == kind && h.hash == hash)
+        .collect())
 }
 
 /// Find nodes of `kind` whose structural header hash matches `scope_hash`.
@@ -653,6 +638,94 @@ mod tests {
                 .unwrap()
                 .is_empty(),
             "the old full union surviving as an inner fragment must not count as a match"
+        );
+    }
+
+    const PHP_NESTED_ARRAY: &str = "\
+<?php
+return [
+    'glamo' => [
+        'control' => [
+            'max_reset_attempts' => 3,
+            'other' => 1,
+        ],
+    ],
+];
+";
+
+    #[test]
+    fn php_nested_array_keeps_inner_and_outer_elements_distinct() {
+        init_test_grammars();
+        let parsed = parse_file("config.php", PHP_NESTED_ARRAY).unwrap().unwrap();
+        let inner = enclosing_hits(&parsed, 5)
+            .unwrap()
+            .into_iter()
+            .find(|hit| hit.kind == "array_element_initializer")
+            .expect("inner array_element_initializer");
+        assert_eq!(
+            parsed.source.get(inner.start_byte..inner.end_byte),
+            Some("'max_reset_attempts' => 3")
+        );
+        let other = enclosing_hits(&parsed, 6)
+            .unwrap()
+            .into_iter()
+            .find(|hit| hit.kind == "array_element_initializer")
+            .expect("sibling array_element_initializer");
+        assert_eq!(
+            parsed.source.get(other.start_byte..other.end_byte),
+            Some("'other' => 1")
+        );
+        assert_ne!(inner.hash, other.hash);
+
+        let outer = all_named_hits(&parsed)
+            .unwrap()
+            .into_iter()
+            .find(|hit| {
+                hit.kind == "array_element_initializer"
+                    && parsed
+                        .source
+                        .get(hit.start_byte..hit.end_byte)
+                        .is_some_and(|text| text.starts_with("'glamo'"))
+            })
+            .expect("outer glamo element");
+        assert_ne!(inner.hash, outer.hash);
+        assert_eq!(
+            find_kind_hash(&parsed, "array_element_initializer", &inner.hash)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn json_nested_pair_and_markdown_nested_list_item_bind_inner_node() {
+        init_test_grammars();
+        let json = "{\n  \"glamo\": {\n    \"control\": {\n      \"max_reset_attempts\": 3\n    }\n  }\n}\n";
+        let parsed = parse_file("config.json", json).unwrap().unwrap();
+        let pair = enclosing_hits(&parsed, 4)
+            .unwrap()
+            .into_iter()
+            .find(|hit| hit.kind == "pair")
+            .expect("pair");
+        assert_eq!(
+            parsed.source.get(pair.start_byte..pair.end_byte),
+            Some("\"max_reset_attempts\": 3")
+        );
+
+        let md = "- outer\n  - inner a\n  - inner b\n";
+        let parsed = parse_file("list.md", md).unwrap().unwrap();
+        let item = enclosing_hits(&parsed, 2)
+            .unwrap()
+            .into_iter()
+            .find(|hit| hit.kind == "list_item")
+            .expect("list_item");
+        let text = parsed
+            .source
+            .get(item.start_byte..item.end_byte)
+            .unwrap_or("");
+        assert!(
+            text.contains("inner a") && !text.contains("outer"),
+            "inner list_item must not bind the outer item, got {text:?}"
         );
     }
 

@@ -620,11 +620,23 @@ fn pick_mapped_hit(
             rec.file, rec.node_kind, rec.tag
         ));
     }
-    // Nested same-kind nodes (outer/inner union_type, chained binary_expression)
-    // should remap to the outermost/widest span, matching `himo link --kind`.
+    // Direct-parent same-kind chain fragments are omitted from `all_named_hits`,
+    // so a union_type remap still lands on the full expression. Container-nested
+    // same-kind nodes stay distinct; pick the overlapping node whose span is
+    // closest to the mapped HEAD range so an inner PHP array / JSON pair remaps
+    // to itself rather than the enclosing container.
+    let mapped_span = mapped_end.saturating_sub(mapped_start);
     let Some(new_hit) = overlapping
         .iter()
-        .max_by_key(|hit| hit.end_byte - hit.start_byte)
+        .min_by_key(|hit| {
+            let overlap = overlap_lines(hit.start_line, hit.end_line, mapped_start, mapped_end);
+            let span = hit.end_line.saturating_sub(hit.start_line);
+            (
+                std::cmp::Reverse(overlap),
+                span.abs_diff(mapped_span),
+                hit.end_byte - hit.start_byte,
+            )
+        })
         .cloned()
     else {
         return Err(format!(

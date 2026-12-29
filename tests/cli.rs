@@ -2732,6 +2732,207 @@ fn nested_union_type_link_catches_appended_member() {
     );
 }
 
+const PHP_NESTED_ARRAY: &str = "\
+<?php
+return [
+    'glamo' => [
+        'control' => [
+            'max_reset_attempts' => 3,
+            'other' => 1,
+        ],
+    ],
+];
+";
+
+const PHP_NESTED_ARRAY_OTHER_EDIT: &str = "\
+<?php
+return [
+    'glamo' => [
+        'control' => [
+            'max_reset_attempts' => 3,
+            'other' => 2,
+        ],
+    ],
+];
+";
+
+fn linked_hash(output: &str) -> String {
+    output.split_whitespace().nth(4).unwrap_or("").to_string()
+}
+
+#[test]
+fn php_nested_array_links_bind_inner_elements() {
+    let repo = init_repo();
+    write(repo.path(), "config/app.php", PHP_NESTED_ARRAY);
+    commit_all(repo.path(), "init");
+
+    let max_reset = run_ok(
+        repo.path(),
+        &[
+            "link",
+            "glamo.max_reset",
+            "config/app.php:5",
+            "--kind",
+            "array_element_initializer",
+        ],
+    );
+    let other = run_ok(
+        repo.path(),
+        &[
+            "link",
+            "glamo.other",
+            "config/app.php:6",
+            "--kind",
+            "array_element_initializer",
+        ],
+    );
+    assert!(
+        max_reset.contains("linked glamo.max_reset  config/app.php  array_element_initializer  "),
+        "{max_reset}"
+    );
+    assert!(
+        other.contains("linked glamo.other  config/app.php  array_element_initializer  "),
+        "{other}"
+    );
+    let max_hash = linked_hash(&max_reset);
+    let other_hash = linked_hash(&other);
+    assert!(
+        !max_hash.is_empty() && !other_hash.is_empty() && max_hash != other_hash,
+        "inner array elements must keep distinct hashes:\n{max_reset}\n{other}"
+    );
+    commit_all(repo.path(), "link");
+
+    let shown_max = run_ok(repo.path(), &["show", "glamo.max_reset"]);
+    let shown_other = run_ok(repo.path(), &["show", "glamo.other"]);
+    assert!(
+        shown_max.contains("config/app.php:5"),
+        "inner max_reset_attempts must bind line 5, not the outer glamo element:\n{shown_max}"
+    );
+    assert!(
+        !shown_max.contains("config/app.php:3-"),
+        "outer glamo span must not be bound:\n{shown_max}"
+    );
+    assert!(shown_other.contains("config/app.php:6"), "{shown_other}");
+
+    write(repo.path(), "config/app.php", PHP_NESTED_ARRAY_OTHER_EDIT);
+    let check = run_check_drift(repo.path(), &["check", "--all"]);
+    assert!(
+        check.contains("glamo.other") && check.contains("  changed"),
+        "{check}"
+    );
+    assert!(
+        !check.contains("glamo.max_reset"),
+        "editing other must leave max_reset_attempts unchanged:\n{check}"
+    );
+    let shown_max = run_ok(repo.path(), &["show", "glamo.max_reset"]);
+    assert!(
+        shown_max.contains("  unchanged"),
+        "editing other must leave max_reset_attempts unchanged:\n{shown_max}"
+    );
+}
+
+const JSON_NESTED_OBJECT: &str = "\
+{
+  \"glamo\": {
+    \"control\": {
+      \"max_reset_attempts\": 3,
+      \"other\": 1
+    }
+  }
+}
+";
+
+#[test]
+fn json_nested_pair_link_binds_inner_pair() {
+    let repo = init_repo();
+    write(repo.path(), "config/app.json", JSON_NESTED_OBJECT);
+    commit_all(repo.path(), "init");
+
+    let linked = run_ok(
+        repo.path(),
+        &[
+            "link",
+            "glamo.max_reset",
+            "config/app.json:4",
+            "--kind",
+            "pair",
+        ],
+    );
+    assert!(
+        linked.contains("linked glamo.max_reset  config/app.json  pair  "),
+        "{linked}"
+    );
+    commit_all(repo.path(), "link");
+
+    let shown = run_ok(repo.path(), &["show", "glamo.max_reset"]);
+    assert!(
+        shown.contains("config/app.json:4"),
+        "inner pair must bind line 4, not the outer glamo object:\n{shown}"
+    );
+    assert!(
+        !shown.contains("config/app.json:2-"),
+        "outer pair span must not be bound:\n{shown}"
+    );
+
+    let matched = run_ok(
+        repo.path(),
+        &[
+            "link",
+            "glamo.other",
+            "config/app.json",
+            "--match",
+            "\"other\": 1",
+            "--kind",
+            "pair",
+        ],
+    );
+    assert!(
+        matched.contains("linked glamo.other  config/app.json  pair  "),
+        "{matched}"
+    );
+    let shown_other = run_ok(repo.path(), &["show", "glamo.other"]);
+    assert!(shown_other.contains("config/app.json:5"), "{shown_other}");
+}
+
+const MD_NESTED_LIST: &str = "\
+- outer
+  - inner a
+  - inner b
+";
+
+#[test]
+fn markdown_nested_list_item_link_binds_inner_item() {
+    let repo = init_repo();
+    write(repo.path(), "docs/items.md", MD_NESTED_LIST);
+    commit_all(repo.path(), "init");
+
+    let linked = run_ok(
+        repo.path(),
+        &[
+            "link",
+            "items.inner",
+            "docs/items.md:2",
+            "--kind",
+            "list_item",
+        ],
+    );
+    assert!(
+        linked.contains("linked items.inner  docs/items.md  list_item  "),
+        "{linked}"
+    );
+    commit_all(repo.path(), "link");
+
+    let shown = run_ok(repo.path(), &["show", "items.inner"]);
+    assert!(
+        shown.contains("docs/items.md:2"),
+        "inner list_item must bind line 2, not the outer item:\n{shown}"
+    );
+    assert!(
+        !shown.contains("docs/items.md:1-"),
+        "outer list_item span must not be bound:\n{shown}"
+    );
+}
+
 const DUP_MODULE_TF: &str = "\
 module \"backend\" {
   timeout = \"3600s\"
